@@ -7,13 +7,12 @@ import threading
 import pdb
 from flask import Response, Flask, render_template, send_from_directory
 
-# Image frame sent to the Flask object
-global video_frame
-video_frame = None
-
-# Use locks for thread-safe viewing of frames in multiple browsers
-global thread_lock 
-thread_lock = threading.Lock()
+# Latest frame as JPEG bytes, encoded once and shared by every viewer.
+# frame_id goes up on each new camera frame, so each viewer is sent a frame
+# exactly once instead of re-sending the same one in a tight loop.
+latest_jpeg = None
+frame_id = 0
+frame_ready = threading.Condition()
 
 global last_minute 
 last_minute = datetime.datetime.now().minute
@@ -32,8 +31,6 @@ GSTREAMER_PIPELINE = 'nvarguscamerasrc ! video/x-raw(memory:NVMM), width=1920, h
 app = Flask(__name__)
 
 def captureFrames():
-    global video_frame, thread_lock
-
     # Video capturing from OpenCV
     video_capture = cv2.VideoCapture(GSTREAMER_PIPELINE, cv2.CAP_GSTREAMER)
 
@@ -46,27 +43,24 @@ def captureFrames():
         if not return_key:
             break
 
-        # Create a copy of the frame and store it in the global variable,
-        # with thread safe access
-        with thread_lock:
-            frame = crop(frame)
+        frame = crop(frame)
 
-            frame_w = len(frame[0])
-            frame_h = len(frame)
-            box_w = int(0.2*frame_w)
-            box_h = int(0.2*frame_h)
+        frame_w = len(frame[0])
+        frame_h = len(frame)
+        box_w = int(0.2*frame_w)
+        box_h = int(0.2*frame_h)
 
-            posX, dx = increment(posX, dx, box_w, frame_w)
-            posY, dy = increment(posY, dy, box_h, frame_h)
+        posX, dx = increment(posX, dx, box_w, frame_w)
+        posY, dy = increment(posY, dy, box_h, frame_h)
 
-            draw_rectangle(frame, posX, posY, box_w, box_h)
+        draw_rectangle(frame, posX, posY, box_w, box_h)
 
-            frame = mask(frame)
+        frame = mask(frame)
 
-            watermark(frame)
-            save_to_disk(frame)
-            video_frame = frame.copy()
-        
+        watermark(frame)
+        save_to_disk(frame)
+        publish_frame(frame)
+
         key = cv2.waitKey(30) & 0xff
         if key == 27:
             break
@@ -155,21 +149,29 @@ def blur(frame):
     blurred_region = cv2.GaussianBlur(region_to_blur, (25, 25), 0)
     frame[start_y:end_y, start_x:end_x] = blurred_region
 
-def encodeFrame():
-    global thread_lock
-    while True:
-        # Acquire thread_lock to access the global video_frame object
-        with thread_lock:
-            global video_frame
-            if video_frame is None:
-                continue
-            return_key, encoded_image = cv2.imencode(".jpg", video_frame)
-            if not return_key:
-                continue
+def publish_frame(frame):
+    global latest_jpeg, frame_id
+    ok, encoded_image = cv2.imencode(".jpg", frame)
+    if not ok:
+        return
+    with frame_ready:
+        latest_jpeg = encoded_image.tobytes()
+        frame_id += 1
+        frame_ready.notify_all()
 
-        # Output image as a byte array
-        yield(b'--frame\r\n' b'Content-Type: image/jpeg\r\n\r\n' + 
-            bytearray(encoded_image) + b'\r\n')
+def encodeFrame():
+    last_sent = 0
+    while True:
+        # Block until the camera has produced a frame this viewer hasn't had.
+        with frame_ready:
+            frame_ready.wait_for(lambda: frame_id != last_sent, timeout=10)
+            if frame_id == last_sent:
+                continue
+            last_sent = frame_id
+            jpeg = latest_jpeg
+
+        yield(b'--frame\r\n' b'Content-Type: image/jpeg\r\n\r\n' +
+            jpeg + b'\r\n')
 
 @app.route("/stream")
 def streamFrames():
