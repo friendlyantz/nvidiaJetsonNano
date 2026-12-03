@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>OnlyCams</title>
+    <style>
+        body { margin: 0; background: #111; color: #aaa; font-family: system-ui, sans-serif; }
+        img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+        p { text-align: center; font-size: 0.9em; }
+    </style>
+</head>
+<body>
+    <img id="cam" src="/latest.jpg?t={{ bucket }}" alt="Latest camera snapshot">
+    <p>Updates every {{ interval_s }} seconds.</p>
+    <script>
+        // All viewers request the same URL during each interval (?t=<interval
+        // number>), so Cloudflare answers from one cached copy instead of
+        // every viewer pulling the image from the home connection.
+        var intervalMs = {{ interval_s }} * 1000;
+        var img = document.getElementById('cam');
+        function refresh() {
+            if (document.hidden) return;
+            var next = new Image();
+            next.onload = function () { img.src = next.src; };
+            next.src = '/latest.jpg?t=' + Math.floor(Date.now() / intervalMs);
+        }
+        setInterval(refresh, intervalMs);
+    </script>
+</body>
+</html>

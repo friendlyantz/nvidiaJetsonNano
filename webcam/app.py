@@ -3,6 +3,8 @@
 import cv2
 import time
 import datetime
+import signal
+import sys
 import threading
 import pdb
 from flask import Response, Flask, render_template, send_from_directory
@@ -13,6 +15,13 @@ from flask import Response, Flask, render_template, send_from_directory
 latest_jpeg = None
 frame_id = 0
 frame_ready = threading.Condition()
+
+# Set on SIGTERM/SIGINT so the capture loop can release the camera.
+stop_requested = threading.Event()
+
+# How long browsers and Cloudflare may cache /latest.jpg. The /live page
+# refreshes on the same interval.
+SNAPSHOT_MAX_AGE_S = 5
 
 global last_minute 
 last_minute = datetime.datetime.now().minute
@@ -38,7 +47,7 @@ def captureFrames():
     posY=50
     dx=35
     dy=2
-    while True and video_capture.isOpened():
+    while video_capture.isOpened() and not stop_requested.is_set():
         return_key, frame = video_capture.read()
         if not return_key:
             break
@@ -66,6 +75,7 @@ def captureFrames():
             break
 
     video_capture.release()
+    print("camera released", flush=True)
 
 
 def mask(frame):
@@ -177,6 +187,27 @@ def encodeFrame():
 def streamFrames():
     return Response(encodeFrame(), mimetype = "multipart/x-mixed-replace; boundary=frame")
 
+# Latest frame as a cacheable JPEG. Cloudflare keeps a copy for
+# SNAPSHOT_MAX_AGE_S, so the home connection serves it about once per
+# interval no matter how many people are watching.
+@app.route("/latest.jpg")
+def latest_snapshot():
+    with frame_ready:
+        jpeg = latest_jpeg
+    if jpeg is None:
+        return Response("camera starting", status=503,
+            headers={"Retry-After": str(SNAPSHOT_MAX_AGE_S), "Cache-Control": "no-store"})
+    return Response(jpeg, mimetype="image/jpeg",
+        headers={"Cache-Control": "public, max-age=%d" % SNAPSHOT_MAX_AGE_S})
+
+@app.route("/live")
+def live():
+    # Same interval number the page's script uses, so even the first image
+    # is a shared URL. A bare /latest.jpg would sit in browser caches for
+    # hours, because Cloudflare raises the browser max-age to 4 h.
+    bucket = int(time.time() // SNAPSHOT_MAX_AGE_S)
+    return render_template("live.html", interval_s=SNAPSHOT_MAX_AGE_S, bucket=bucket)
+
 PICTURE_DIRECTORY = '/home/anton/Desktop'
 @app.route('/')
 def index():
@@ -199,6 +230,18 @@ if __name__ == '__main__':
 
     # Start the thread
     process_thread.start()
+
+    # systemctl stop (also the 21:00 cron) sends SIGTERM. Let the capture
+    # thread release the camera first: if the process dies holding it,
+    # nvargus-daemon can get stuck and the next start fails with
+    # "Failed to create CameraProvider".
+    def shutdown(signum, _frame):
+        stop_requested.set()
+        process_thread.join(timeout=5)
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, shutdown)
+    signal.signal(signal.SIGINT, shutdown)
 
     # start the Flask Web Application
     # While it can be run on any feasible IP, IP = 0.0.0.0 renders the web app on
