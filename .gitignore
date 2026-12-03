@@ -1,1 +1,8 @@
 .env
+__pycache__/
+*.pyc
+samples/
+dataset/
+*.engine
+*.pt
+*.onnx
