@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 
 import cv2
+import os
 import time
 import datetime
 import signal
@@ -27,18 +28,24 @@ global last_minute
 last_minute = datetime.datetime.now().minute
 
 # GStreamer Pipeline to access the Raspberry Pi camera
-# 0 = no rotation. The camera is now mounted upright on the balcony; it used
-# to be upside down, hence the old flip=2 (rotate 180).
+# Full sensor (mode 0) at ~2 fps: small, distant kites need every pixel, and
+# a low frame rate keeps the CPU colour conversion of 8 MP frames cheap.
+# flip 0 = no rotation; the camera is mounted upright on the balcony.
+CAPTURE_W, CAPTURE_H = 3264, 2464
 flip=0
-dispW=1440
-dispH=1080
-# dispW=960
-# dispH=616
-# Same view as the old rows 300-750 / cols 0-1000 crop at flip=2,
-# mapped through the 180 degree turn.
-CROP_H = slice(330, 780)
-CROP_W = slice(440, 1440)
-GSTREAMER_PIPELINE = 'nvarguscamerasrc ! video/x-raw(memory:NVMM), width=1920, height=1080, format=(string)NV12, framerate=1/1 ! nvvidconv flip-method='+str(flip)+' ! video/x-raw, width='+str(dispW)+', height='+str(dispH)+', format=(string)BGRx ! videoconvert ! video/x-raw, format=(string)BGR ! appsink wait-on-eos=false max-buffers=1 drop=True'
+GSTREAMER_PIPELINE = ('nvarguscamerasrc sensor-mode=0 ! video/x-raw(memory:NVMM), width=%d, height=%d, format=(string)NV12, framerate=2/1 ! nvvidconv flip-method=%d ! video/x-raw, format=(string)BGRx ! videoconvert ! video/x-raw, format=(string)BGR ! appsink wait-on-eos=false max-buffers=1 drop=True'
+    % (CAPTURE_W, CAPTURE_H, flip))
+
+# Public view in full-sensor pixels (1333x450). Same part of the bay as the
+# old 1920x1080-mode crop, located by image matching, minus the old 1920->1440
+# horizontal squash.
+CROP_H = slice(1022, 1472)
+CROP_W = slice(1259, 2592)
+
+# Clean full-sensor frames (no overlays) for testing kite detection. They stay
+# on the Jetson: not public and not in git. ~1 MB each, so ~1 GB per day.
+SAMPLES_DIR = os.environ.get("KITECAM_SAMPLES_DIR", "/srv/kitecam/samples")
+SAMPLE_INTERVAL_S = 60
 
 # Create the Flask object for the application
 app = Flask(__name__)
@@ -47,27 +54,19 @@ def captureFrames():
     # Video capturing from OpenCV
     video_capture = cv2.VideoCapture(GSTREAMER_PIPELINE, cv2.CAP_GSTREAMER)
 
-    posX=10
-    posY=50
-    dx=35
-    dy=2
+    # First sample after one interval: frames are washed out for about a
+    # minute after start while auto-exposure settles.
+    last_sample = time.time()
     while video_capture.isOpened() and not stop_requested.is_set():
-        return_key, frame = video_capture.read()
+        return_key, raw = video_capture.read()
         if not return_key:
             break
 
-        frame = crop(frame)
+        if time.time() - last_sample >= SAMPLE_INTERVAL_S:
+            save_sample(raw)
+            last_sample = time.time()
 
-        frame_w = len(frame[0])
-        frame_h = len(frame)
-        box_w = int(0.2*frame_w)
-        box_h = int(0.2*frame_h)
-
-        posX, dx = increment(posX, dx, box_w, frame_w)
-        posY, dy = increment(posY, dy, box_h, frame_h)
-
-        draw_rectangle(frame, posX, posY, box_w, box_h)
-
+        frame = crop(raw)
         frame = mask(frame)
 
         watermark(frame)
@@ -103,27 +102,19 @@ def mask(frame):
     # add BG + FG
     return cv2.add(background, foreground)
 
-def increment(posX, dx, box_w, frame_w):
-    posX = posX + dx
-    if posX+box_w>=frame_w or posX <= 0:
-        dx=dx*(-1)
-        posX = posX + dx + dx
-    return posX, dx
-
 def crop(frame):
-    return frame[CROP_H, CROP_W] 
+    return frame[CROP_H, CROP_W]
 
-def draw_rectangle(frame, posX, posY, width, height):
-    height_range = slice(posY,posY+height)
-    width_range = slice(posX,posX+width)
-    roi = frame[height_range, width_range].copy() # height, width
-    roiGray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
-    roiGray = cv2.cvtColor(roiGray, cv2.COLOR_GRAY2BGR)
-    bitwise_and = cv2.bitwise_and(frame[height_range, width_range], roiGray)
-    bitwise_or = cv2.bitwise_or(frame[height_range, width_range], roiGray)
-    bitwise_xor = cv2.bitwise_xor(frame[height_range, width_range], roiGray)
-    frame[height_range, width_range]=bitwise_and
-    frame = cv2.rectangle(frame, (posX, posY), (posX+width, posY+height), (0,0,255))
+def save_sample(raw):
+    now = datetime.datetime.now()
+    day_dir = os.path.join(SAMPLES_DIR, now.strftime("%Y-%m-%d"))
+    try:
+        os.makedirs(day_dir, exist_ok=True)
+    except OSError as e:
+        print("sample not saved: %s" % e, flush=True)
+        return
+    cv2.imwrite(os.path.join(day_dir, now.strftime("%H%M%S.jpg")), raw,
+                [cv2.IMWRITE_JPEG_QUALITY, 90])
 
 def save_to_disk(frame):
     global last_minute
@@ -165,7 +156,9 @@ def blur(frame):
 
 def publish_frame(frame):
     global latest_jpeg, frame_id
-    ok, encoded_image = cv2.imencode(".jpg", frame)
+    # Quality 85 looks the same as the default 95 at about half the bytes,
+    # which matters for /stream viewers on the home upload.
+    ok, encoded_image = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
     if not ok:
         return
     with frame_ready:
