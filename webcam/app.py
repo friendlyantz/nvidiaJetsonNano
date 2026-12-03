@@ -27,13 +27,17 @@ global last_minute
 last_minute = datetime.datetime.now().minute
 
 # GStreamer Pipeline to access the Raspberry Pi camera
-flip=2
+# 0 = no rotation. The camera is now mounted upright on the balcony; it used
+# to be upside down, hence the old flip=2 (rotate 180).
+flip=0
 dispW=1440
 dispH=1080
 # dispW=960
 # dispH=616
-CROP_H = slice(300, 750)
-CROP_W = slice(0,1000)
+# Same view as the old rows 300-750 / cols 0-1000 crop at flip=2,
+# mapped through the 180 degree turn.
+CROP_H = slice(330, 780)
+CROP_W = slice(440, 1440)
 GSTREAMER_PIPELINE = 'nvarguscamerasrc ! video/x-raw(memory:NVMM), width=1920, height=1080, format=(string)NV12, framerate=1/1 ! nvvidconv flip-method='+str(flip)+' ! video/x-raw, width='+str(dispW)+', height='+str(dispH)+', format=(string)BGRx ! videoconvert ! video/x-raw, format=(string)BGR ! appsink wait-on-eos=false max-buffers=1 drop=True'
 
 # Create the Flask object for the application
