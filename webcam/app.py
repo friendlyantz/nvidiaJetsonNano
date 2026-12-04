@@ -30,7 +30,7 @@ stop_requested = threading.Event()
 
 # How long browsers and Cloudflare may cache /latest.jpg. The /live page
 # refreshes on the same interval.
-SNAPSHOT_MAX_AGE_S = 5
+SNAPSHOT_MAX_AGE_S = 3
 
 global last_minute 
 last_minute = datetime.datetime.now().minute
