@@ -44,10 +44,12 @@ flip=0
 GSTREAMER_PIPELINE = ('nvarguscamerasrc sensor-mode=0 ! video/x-raw(memory:NVMM), width=%d, height=%d, format=(string)NV12, framerate=2/1 ! nvvidconv flip-method=%d ! video/x-raw, format=(string)BGRx ! videoconvert ! video/x-raw, format=(string)BGR ! appsink wait-on-eos=false max-buffers=1 drop=True'
     % (CAPTURE_W, CAPTURE_H, flip))
 
-# Public view in full-sensor pixels (1230x450): the bay as seen through the
-# window, from just left of the pier's end to the chimney on the right.
+# Public view in full-sensor pixels (1230x365): the bay as seen through the
+# window, from just left of the pier's end to the chimney on the right. The
+# bottom stops above the neighbour's rooftop terrace (people sit there); the
+# extra sky at the top keeps the text overlays off the water.
 # Redo after moving the camera.
-CROP_H = slice(1010, 1460)
+CROP_H = slice(960, 1325)
 CROP_W = slice(520, 1750)
 
 # Clean full-sensor frames (no overlays) for testing kite detection. They stay
