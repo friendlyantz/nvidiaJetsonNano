@@ -58,16 +58,20 @@ SAMPLE_INTERVAL_S = 60
 # Live kite detection on the raw frame, about once a second. Only the
 # LAN-only /preview page shows it until it's reliable enough for the public.
 LIVE_CHECK_S = 1.0
+# Auto-exposure takes about a minute to settle after the camera starts.
+# Comparing against a washed-out frame from then makes everything look new.
+LIVE_SETTLE_S = 60
 WATER_PATH = os.path.join(KITECAM_DIR, "water.json")
 latest_raw = None    # newest full-sensor frame, read by the detector
 latest_view = None   # newest public view (cropped, with text), before JPEG
+camera_started = None
 live_state = {"ready": False, "checked": 0.0, "kites": [], "maybe": [], "area": None}
 
 # Create the Flask object for the application
 app = Flask(__name__)
 
 def captureFrames():
-    global latest_raw, latest_view
+    global latest_raw, latest_view, camera_started
     # Video capturing from OpenCV
     video_capture = cv2.VideoCapture(GSTREAMER_PIPELINE, cv2.CAP_GSTREAMER)
 
@@ -78,6 +82,8 @@ def captureFrames():
         return_key, raw = video_capture.read()
         if not return_key:
             break
+        if camera_started is None:
+            camera_started = time.time()
         latest_raw = raw
 
         if time.time() - last_sample >= SAMPLE_INTERVAL_S:
@@ -103,7 +109,7 @@ def detectKites():
     detector = finder.LiveDetector(WATER_PATH)
     while not stop_requested.wait(LIVE_CHECK_S):
         raw = latest_raw
-        if raw is None:
+        if raw is None or time.time() - camera_started < LIVE_SETTLE_S:
             continue
         try:
             ready = detector.update(raw, time.time())

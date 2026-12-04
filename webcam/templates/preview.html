@@ -36,10 +36,12 @@
             next.onload = function () { img.src = next.src; };
             next.src = '/preview.jpg?t=' + Date.now();
             fetch('/preview.json', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (s) {
-                if (s.checked_s_ago === null || s.checked_s_ago > 10) {
-                    status.textContent = 'Detector not running (camera off, or just restarted).';
+                if (s.checked_s_ago === null) {
+                    status.textContent = 'Warming up: about a minute and a half after a restart.';
+                } else if (s.checked_s_ago > 10) {
+                    status.textContent = 'Detector not running (camera off?).';
                 } else if (!s.ready) {
-                    status.textContent = 'Warming up: needs about 30 seconds after a restart.';
+                    status.textContent = 'Warming up: about a minute and a half after a restart.';
                 } else if (s.kites.length) {
                     status.textContent = plural(s.kites.length, 'kite') + ' now' +
                         (s.maybe.length ? ', ' + s.maybe.length + ' maybe' : '');
