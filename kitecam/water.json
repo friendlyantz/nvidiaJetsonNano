@@ -1,9 +1,9 @@
 {
-  "note": "Water area where kites appear, in full-sensor pixels (3264x2464): from just left of the pier's end (plus the triangle between the breakwater and the jetty) to the right side of the chimney, including the sky and water above it. The top edge follows the curved horizon, 10-25 px above it, because kites fly a little above the far shore. Redraw it after moving the camera, and set valid_from to the time of the move so older frames are skipped.",
+  "note": "Water area where kites appear, in full-sensor pixels (3264x2464): from just left of the pier's end (plus the triangle between the breakwater and the jetty) to the right side of the chimney, including the sky and water above it. The top edge follows the curved horizon, 10-25 px above it, because kites fly a little above the far shore. Redraw it after moving the camera, and set valid_from to the time of the move so older frames are skipped. The bottom edges stay ~10 px clear of the rooftops and the beach fence, where clutter looks like kites.",
   "valid_from": "2026-12-04 13:15:00",
   "polygon": [[540, 1139], [600, 1133], [700, 1125], [800, 1117], [900, 1108], [1000, 1101],
               [1100, 1094], [1200, 1086], [1300, 1080], [1400, 1074], [1500, 1067], [1600, 1062],
-              [1750, 1054], [1750, 1116], [1728, 1116], [1728, 1125], [1683, 1125], [1683, 1182],
-              [1415, 1182], [1410, 1255], [1150, 1258], [1000, 1255], [880, 1272], [700, 1275],
+              [1750, 1054], [1750, 1116], [1728, 1116], [1728, 1125], [1683, 1125], [1683, 1170],
+              [1415, 1170], [1410, 1245], [1150, 1246], [1000, 1248], [880, 1272], [700, 1275],
               [560, 1295], [530, 1296], [400, 1231], [540, 1226]]
 }

@@ -123,15 +123,22 @@ class LiveDetector:
     """Kites in the live picture, checked about once a second.
 
     Until the trained model exists, a kite is a strong candidate (score at
-    least min_score; 5 of the first 8 labelled kites, 2% of non-kites) that
-    turns up near the same place in two checks in a row. Each frame is
-    compared with one from about compare_s earlier, so anything sitting still
-    drops out, while a kite riding along has moved well clear by then.
+    least min_score, at least min_area pixels and min_long pixels along its
+    longer side) that turns up near the same place in two checks in a row.
+    Each frame is compared with one from about compare_s earlier, so anything
+    sitting still drops out, while a kite riding along has moved clear by then.
+
+    Tuned on a 4-minute recording with several kites (2026-12-04 15:55): the
+    first rule (score 6, 30 s) boxed kites 20% of the time; this one 32%, and
+    all 17 of its tracks were kites. The size limit drops riders (dark dots,
+    2x3 px); faint kites score 5-6 on an overcast day.
     """
 
-    def __init__(self, water_path, min_score=6.0, compare_s=30, match_px=40):
+    def __init__(self, water_path, min_score=5.0, compare_s=15, min_area=10, min_long=5,
+                 match_px=40):
         self.water_path = water_path
         self.min_score, self.compare_s, self.match_px = min_score, compare_s, match_px
+        self.min_area, self.min_long = min_area, min_long
         self.water, self.water_mtime = None, None
         self.history = collections.deque()   # (time, was_there mask)
         self.tracks = []
@@ -155,7 +162,9 @@ class LiveDetector:
         if before is None:
             return False
 
-        strong = [c for c in candidates(current, before, self.water) if c["score"] >= self.min_score]
+        strong = [c for c in candidates(current, before, self.water)
+                  if c["score"] >= self.min_score and c["area"] >= self.min_area
+                  and max(c["w"], c["h"]) >= self.min_long]
         self._track(strong)
         return True
 
