@@ -198,7 +198,12 @@ def from_lan():
 @app.route("/stream")
 def streamFrames():
     if not from_lan():
-        return redirect("/live")
+        response = redirect("/live")
+        # Keep the Location relative. Werkzeug 2.0 makes it absolute from
+        # the request, which says http:// behind the tunnel and costs
+        # visitors an extra redirect to https.
+        response.autocorrect_location_header = False
+        return response
     return Response(encodeFrame(), mimetype = "multipart/x-mixed-replace; boundary=frame")
 
 # Latest frame as a cacheable JPEG. Cloudflare keeps a copy for
