@@ -71,6 +71,8 @@ class Water:
         self.valid_from = datetime.datetime.strptime(cfg["valid_from"], "%Y-%m-%d %H:%M:%S")
         poly = np.array(cfg["polygon"], np.int32)
         self.polygon = poly
+        # Named stretches of water from left to right, by a kite's x position.
+        self.zones = cfg.get("zones", [])
         x, y, w, h = cv2.boundingRect(poly)
         # Pad the region so the median near the edges still sees real pixels.
         self.x0, self.y0 = max(0, x - MEDIAN_K), max(0, y - MEDIAN_K)
@@ -213,7 +215,7 @@ class LiveDetector:
                 t = {"hits": 0, "first": now, "path": []}
                 self.tracks.append(t)
             t.update(c, cx=cx, cy=cy, hits=t["hits"] + 1, misses=0, seen=True, last=now)
-            t["path"].append((now, c["x"], c["y"], c["w"], c["h"]))
+            t["path"].append((now, c["x"], c["y"], c["w"], c["h"], c["score"]))
         for t in self.tracks:
             if not t["seen"]:
                 t["misses"] += 1
@@ -233,6 +235,14 @@ class LiveDetector:
     @staticmethod
     def _box(t):
         return {"x": t["x"], "y": t["y"], "w": t["w"], "h": t["h"], "score": t["score"]}
+
+
+def zone_of(x, zones):
+    """Name of the zone containing full-frame x, or None."""
+    for z in zones:
+        if z["from_x"] <= x < z["to_x"]:
+            return z["name"]
+    return None
 
 
 def crop(frame, cx, cy, size=CROP):

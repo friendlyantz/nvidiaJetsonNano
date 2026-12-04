@@ -9,6 +9,7 @@ import re
 import time
 import datetime
 import signal
+import sqlite3
 import sys
 import threading
 import traceback
@@ -93,6 +94,24 @@ CLIP_PRUNE_EVERY_S = 600
 RECENT_SHOWN = 3
 clips_lock = threading.Lock()
 
+# Every confirmed kite track (seen in 2+ checks), for working out the spot's
+# conditions: where kiters ride, how fast, whether they jump. Path points are
+# [time, x, y, w, h, score] in full-sensor pixels; area is the water.json
+# valid_from the coordinates belong to. A few KB per track.
+TRACKS_DB = os.environ.get("KITECAM_TRACKS_DB", "/srv/kitecam/data/tracks.db")
+TRACKS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS tracks (
+    id INTEGER PRIMARY KEY,
+    started REAL NOT NULL,
+    ended REAL NOT NULL,
+    hits INTEGER NOT NULL,
+    area TEXT NOT NULL,
+    clip TEXT,
+    path TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tracks_started ON tracks (started);
+"""
+
 # Create the Flask object for the application
 app = Flask(__name__)
 
@@ -141,6 +160,9 @@ def detectKites():
     detector = finder.LiveDetector(WATER_PATH)
     views = collections.deque(maxlen=40)  # (time, public view) for clips
     pruned = 0
+    os.makedirs(os.path.dirname(TRACKS_DB), exist_ok=True)
+    db = sqlite3.connect(TRACKS_DB, timeout=10)
+    db.executescript(TRACKS_SCHEMA)
     while not stop_requested.wait(LIVE_CHECK_S):
         if time.time() - pruned >= CLIP_PRUNE_EVERY_S:
             pruned = time.time()
@@ -153,13 +175,23 @@ def detectKites():
             ready = detector.update(raw, now)
             views.append((now, view))
             live_state = {"ready": ready, "checked": time.time(), "kites": detector.kites(),
-                          "maybe": detector.maybe(), "area": detector.water.polygon}
+                          "maybe": detector.maybe(), "area": detector.water.polygon,
+                          "zones": detector.water.zones}
             for track in detector.ended:
-                if track["hits"] >= CLIP_MIN_HITS:
-                    save_clip(track, list(views))
+                if track["hits"] < 2:
+                    continue
+                clip = save_clip(track, list(views)) if track["hits"] >= CLIP_MIN_HITS else None
+                log_track(db, track, clip, detector.water)
         except Exception:
             traceback.print_exc()
             stop_requested.wait(60)  # retry, without flooding the log
+
+def log_track(db, track, clip, water):
+    path = [[round(p[0], 1)] + [int(v) for v in p[1:5]] + [round(p[5], 2)] for p in track["path"]]
+    db.execute("INSERT INTO tracks (started, ended, hits, area, clip, path) VALUES (?, ?, ?, ?, ?, ?)",
+               (path[0][0], path[-1][0], track["hits"], water.valid_from.strftime("%Y-%m-%d %H:%M:%S"),
+                clip, json.dumps(path)))
+    db.commit()
 
 def load_clips():
     try:
@@ -201,7 +233,7 @@ def save_clip(track, views):
     frames = [(t, v) for t, v in views if v is not None and path[0][0] - 1 <= t <= path[-1][0] + 1]
     frames = frames[-CLIP_MAX_FRAMES:]
     if len(frames) < 3:
-        return
+        return None
     # One fixed window around the whole path, so the kite moves across it.
     ox, oy = CROP_W.start, CROP_H.start
     xs = [p[1] - ox for p in path] + [p[1] + p[3] - ox for p in path]
@@ -238,6 +270,7 @@ def save_clip(track, views):
         recent_clips = [entry] + recent_clips
     prune_clips(time.time())
     print("kite clip %s (%d frames, %d KB)" % (name, len(images), os.path.getsize(full) // 1024), flush=True)
+    return name
 
 # Detector results are in full-sensor pixels; the view starts at the crop.
 # No text on the box: until the trained model can tell them apart, a box can
@@ -253,6 +286,16 @@ def draw_live(view, state):
     ox, oy, pad = CROP_W.start, CROP_H.start, 10
     if state["area"] is not None:
         cv2.polylines(view, [(state["area"] - [ox, oy]).astype(np.int32)], True, (60, 60, 255), 1)
+        # Zone boundaries as dashed lines across the area, names at the top.
+        top, bottom = int(state["area"][:, 1].min()) - oy, int(state["area"][:, 1].max()) - oy
+        for z in state.get("zones", []):
+            x = int(z["from_x"]) - ox
+            if 0 < x < view.shape[1]:
+                for y in range(top, bottom, 8):
+                    cv2.line(view, (x, y), (x, min(y + 4, bottom)), (255, 200, 0), 1)
+            label_x = max(int(z["from_x"]) - ox, 0) + 4
+            if label_x < view.shape[1] - 40:
+                cv2.putText(view, z["name"], (label_x, top - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 200, 0), 1)
     for k in state["maybe"]:
         x, y = int(k["x"]) - ox, int(k["y"]) - oy
         cv2.rectangle(view, (x - pad, y - pad), (x + k["w"] + pad, y + k["h"] + pad), (0, 215, 255), 1)
@@ -454,6 +497,36 @@ def kite_clip(day, name):
     # A clip never changes once written, and is deleted after CLIP_KEEP_S, so
     # caches may keep it that long and no longer.
     response.headers["Cache-Control"] = "public, max-age=%d, immutable" % CLIP_KEEP_S
+    return response
+
+# LAN only: the latest logged kite tracks, summarised, for working on the
+# spot-conditions rules.
+@app.route("/tracks.json")
+def recent_tracks():
+    if not from_lan():
+        abort(403)
+    try:
+        with open(WATER_PATH) as f:
+            zones = json.load(f).get("zones", [])
+        conn = sqlite3.connect(TRACKS_DB, timeout=10)
+        rows = conn.execute("SELECT id, started, ended, hits, clip, path FROM tracks"
+                            " ORDER BY started DESC LIMIT 50").fetchall()
+        conn.close()
+    except (OSError, ValueError, sqlite3.Error):
+        rows, zones = [], []
+    out = []
+    for tid, started, ended, hits, clip, path in rows:
+        pts = json.loads(path)
+        xs = [p[1] + p[3] / 2.0 for p in pts]
+        names = [finder.zone_of(x, zones) for x in xs]
+        secs = max(ended - started, 1)
+        out.append({"id": tid, "start": datetime.datetime.fromtimestamp(started).strftime("%Y-%m-%d %H:%M:%S"),
+                    "seconds": round(ended - started), "hits": hits, "clip": clip,
+                    "x_from": round(min(xs)), "x_to": round(max(xs)),
+                    "zones": {n: round(names.count(n) / float(len(names)), 2) for n in set(names) if n},
+                    "sideways_px_per_s": round(sum(abs(b - a) for a, b in zip(xs, xs[1:])) / secs, 1)})
+    response = jsonify(tracks=out)
+    response.headers["Cache-Control"] = "no-store"
     return response
 
 PICTURE_DIRECTORY = '/home/anton/Desktop'

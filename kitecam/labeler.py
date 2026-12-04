@@ -258,12 +258,23 @@ def area_image():
     if frame is None:
         abort(404)
     with open(WATER_PATH) as f:
-        poly = np.array(json.load(f)["polygon"], np.int32)
+        cfg = json.load(f)
+    poly = np.array(cfg["polygon"], np.int32)
     x, y, w, h = cv2.boundingRect(poly)
     x0, y0 = max(0, x - 120), max(0, y - 80)
     x1, y1 = min(frame.shape[1], x + w + 120), min(frame.shape[0], y + h + 80)
     view = frame[y0:y1, x0:x1].copy()
     cv2.polylines(view, [poly - [x0, y0]], True, (0, 0, 255), 2)
+    # Zones: dashed boundaries across the area, names along the top.
+    for z in cfg.get("zones", []):
+        zx = z["from_x"] - x0
+        if 0 < zx < view.shape[1]:
+            for yy in range(y - y0, y + h - y0, 10):
+                cv2.line(view, (zx, yy), (zx, yy + 5), (255, 200, 0), 2)
+        lx = max(z["from_x"], x) - x0 + 6
+        if lx < view.shape[1] - 60:
+            cv2.putText(view, "%s (x %d-%d)" % (z["name"], z["from_x"], z["to_x"]), (lx, y - y0 - 8),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 200, 0), 2)
     ok, jpeg = cv2.imencode(".jpg", view, [cv2.IMWRITE_JPEG_QUALITY, 90])
     return Response(jpeg.tobytes(), mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
 
