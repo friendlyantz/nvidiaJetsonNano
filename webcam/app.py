@@ -68,8 +68,6 @@ def captureFrames():
             last_sample = time.time()
 
         frame = crop(raw)
-        frame = mask(frame)
-
         watermark(frame)
         save_to_disk(frame)
         publish_frame(frame)
@@ -82,29 +80,9 @@ def captureFrames():
     print("camera released", flush=True)
 
 
-def mask(frame):
-    frame_w = len(frame[0])
-    frame_h = len(frame)
-    # masking
-    cvLogo=cv2.imread('/home/anton/Desktop/cv.jpg')
-    cvLogo=cv2.resize(cvLogo, (frame_w,frame_h))
-    cvLogoGray=cv2.cvtColor(cvLogo, cv2.COLOR_BGR2GRAY)
-
-    # create masks
-    #BG
-    _,BGMask = cv2.threshold(cvLogoGray, 225, 255, cv2.THRESH_BINARY)
-    background = cv2.bitwise_and(frame, frame, mask=BGMask)
-
-    #FG
-    blended = cv2.addWeighted(frame, 0.9, cvLogo, 0.1, 0)
-    FGMask = cv2.bitwise_not(BGMask)
-    foreground = cv2.bitwise_and(blended, blended, mask=FGMask)
-
-    # add BG + FG
-    return cv2.add(background, foreground)
-
 def crop(frame):
-    return frame[CROP_H, CROP_W]
+    # Copy so the text drawn on the public view never touches the raw frame.
+    return frame[CROP_H, CROP_W].copy()
 
 def save_sample(raw):
     now = datetime.datetime.now()
