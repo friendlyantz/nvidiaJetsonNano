@@ -121,7 +121,7 @@ class Scanner:
     def process(self, path, taken, prev):
         found, frame, before = [], None, None
         if prev is not None and (taken - prev[1]).total_seconds() <= MAX_GAP_S:
-            frame, before = cv2.imread(path), cv2.imread(prev[0])
+            frame, before = finder.load_frame(path), finder.load_frame(prev[0])
             if frame is not None and before is not None:
                 found = finder.find(frame, before, self.water)
 
@@ -235,7 +235,7 @@ def crop_image(cid):
 def context_image(cid):
     """A wider view around a candidate, to see where it is."""
     row = candidate(cid)
-    frame = cv2.imread(row["frame"])
+    frame = finder.load_frame(row["frame"])
     if frame is None:
         abort(404)
     w, h = 640, 320
@@ -254,7 +254,7 @@ def area_image():
     """The latest frame with the water area drawn on it, to check the outline."""
     files = [f for f in sorted(glob.glob(os.path.join(SAMPLES_DIR, "*", "*.jpg")))[-3:]
              if time.time() - os.path.getmtime(f) >= 10]
-    frame = cv2.imread(files[-1]) if files else None
+    frame = finder.load_frame(files[-1]) if files else None
     if frame is None:
         abort(404)
     with open(WATER_PATH) as f:

@@ -9,6 +9,7 @@ import collections
 import datetime
 import json
 import os
+import re
 
 import cv2
 import numpy as np
@@ -32,6 +33,35 @@ CROP = 64
 BUSY_CELL = 24
 BUSY_DECAY = 0.95
 BUSY_LEVEL = 3.0
+
+
+# Saved samples keep only a band around the water area, with room for the
+# labelling page's wider view: about a tenth of the full frame. The file is
+# HHMMSS_band_X_Y.jpg, X and Y being the band's top-left corner in
+# full-sensor pixels. Plain HHMMSS.jpg is a full frame.
+BAND_MARGIN_X, BAND_MARGIN_Y = 160, 120
+BAND_NAME = re.compile(r"_band_(\d+)_(\d+)\.jpg$")
+
+
+def band(polygon):
+    """(x0, y0, x1, y1) of the band to save for a water area polygon."""
+    x, y, w, h = cv2.boundingRect(np.array(polygon, np.int32))
+    # Start on JPEG's 16-pixel block grid, like the full frame.
+    x0, y0 = max(0, x - BAND_MARGIN_X) // 16 * 16, max(0, y - BAND_MARGIN_Y) // 16 * 16
+    return (x0, y0, min(FRAME_W, x + w + BAND_MARGIN_X), min(FRAME_H, y + h + BAND_MARGIN_Y))
+
+
+def load_frame(path):
+    """A saved sample as a full-sensor BGR frame, or None. A band sample is
+    put back in place on a black frame, so coordinates stay full-frame."""
+    img = cv2.imread(path)
+    m = BAND_NAME.search(path)
+    if img is None or m is None:
+        return img
+    x, y = int(m.group(1)), int(m.group(2))
+    frame = np.zeros((FRAME_H, FRAME_W, 3), np.uint8)
+    frame[y:y + img.shape[0], x:x + img.shape[1]] = img
+    return frame
 
 
 class Water:

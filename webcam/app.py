@@ -56,10 +56,14 @@ GSTREAMER_PIPELINE = ('nvarguscamerasrc sensor-mode=0 ! video/x-raw(memory:NVMM)
 CROP_H = slice(960, 1325)
 CROP_W = slice(520, 1750)
 
-# Clean full-sensor frames (no overlays) for testing kite detection. They stay
-# on the Jetson: not public and not in git. ~1 MB each, so ~1 GB per day.
+# Clean frames (no overlays) for the labelling service, once a minute. They
+# stay on the Jetson: not public and not in git. Only a band around the water
+# area is kept (finder.band, ~150-250 KB); one full frame (~1.4 MB) an hour
+# is kept for redrawing the area or reframing after the camera moves.
 SAMPLES_DIR = os.environ.get("KITECAM_SAMPLES_DIR", "/srv/kitecam/samples")
 SAMPLE_INTERVAL_S = 60
+SAMPLE_FULL_EVERY_S = 3600
+last_full_sample = 0.0
 
 # Live kite detection on the raw frame, about once a second. Confirmed kites
 # get a box in the public view (PUBLIC_KITE_BOXES); the LAN-only /preview
@@ -259,6 +263,7 @@ def crop(frame):
     return frame[CROP_H, CROP_W].copy()
 
 def save_sample(raw):
+    global last_full_sample
     now = datetime.datetime.now()
     day_dir = os.path.join(SAMPLES_DIR, now.strftime("%Y-%m-%d"))
     try:
@@ -266,8 +271,18 @@ def save_sample(raw):
     except OSError as e:
         print("sample not saved: %s" % e, flush=True)
         return
-    cv2.imwrite(os.path.join(day_dir, now.strftime("%H%M%S.jpg")), raw,
-                [cv2.IMWRITE_JPEG_QUALITY, 90])
+    name, image = now.strftime("%H%M%S.jpg"), raw
+    if time.time() - last_full_sample < SAMPLE_FULL_EVERY_S:
+        try:
+            with open(WATER_PATH) as f:
+                x0, y0, x1, y1 = finder.band(json.load(f)["polygon"])
+            name = now.strftime("%H%M%S") + "_band_%d_%d.jpg" % (x0, y0)
+            image = raw[y0:y1, x0:x1]
+        except (OSError, ValueError, KeyError):
+            pass  # no water area: keep the full frame
+    if image is raw:
+        last_full_sample = time.time()
+    cv2.imwrite(os.path.join(day_dir, name), image, [cv2.IMWRITE_JPEG_QUALITY, 90])
 
 def save_to_disk(frame):
     global last_minute
