@@ -232,12 +232,13 @@ def save_clip(track, views):
     print("kite clip %s (%d frames, %d KB)" % (name, len(images), os.path.getsize(full) // 1024), flush=True)
 
 # Detector results are in full-sensor pixels; the view starts at the crop.
+# No text on the box: until the trained model can tell them apart, a box can
+# be a kite or the rider under it.
 def draw_kites(view, kites):
     ox, oy, pad = CROP_W.start, CROP_H.start, 10
     for k in kites:
         x, y = int(k["x"]) - ox, int(k["y"]) - oy
         cv2.rectangle(view, (x - pad, y - pad), (x + k["w"] + pad, y + k["h"] + pad), (0, 255, 0), 2)
-        cv2.putText(view, "kite", (x - pad, y - pad - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
 
 def draw_live(view, state):
     # Preview extras: the search area and the maybes, then the kites.
