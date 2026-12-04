@@ -37,11 +37,11 @@ flip=0
 GSTREAMER_PIPELINE = ('nvarguscamerasrc sensor-mode=0 ! video/x-raw(memory:NVMM), width=%d, height=%d, format=(string)NV12, framerate=2/1 ! nvvidconv flip-method=%d ! video/x-raw, format=(string)BGRx ! videoconvert ! video/x-raw, format=(string)BGR ! appsink wait-on-eos=false max-buffers=1 drop=True'
     % (CAPTURE_W, CAPTURE_H, flip))
 
-# Public view in full-sensor pixels (1333x450). Same part of the bay as the
-# old 1920x1080-mode crop, located by image matching, minus the old 1920->1440
-# horizontal squash.
-CROP_H = slice(1022, 1472)
-CROP_W = slice(1259, 2592)
+# Public view in full-sensor pixels (1333x450): the whole width of the bay
+# as seen through the window, from the window's left edge to the buildings
+# on the right. Redo after moving the camera.
+CROP_H = slice(1010, 1460)
+CROP_W = slice(312, 1645)
 
 # Clean full-sensor frames (no overlays) for testing kite detection. They stay
 # on the Jetson: not public and not in git. ~1 MB each, so ~1 GB per day.
