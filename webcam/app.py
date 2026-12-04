@@ -197,6 +197,10 @@ def latest_snapshot():
     return Response(jpeg, mimetype="image/jpeg",
         headers={"Cache-Control": "public, max-age=%d" % SNAPSHOT_MAX_AGE_S})
 
+# The homepage is the live page: Cloudflare serves its images from cache,
+# while the old homepage (a 200 KB still) came from the home connection on
+# every visit.
+@app.route("/")
 @app.route("/live")
 def live():
     # Same interval number the page's script uses, so even the first image
@@ -206,9 +210,6 @@ def live():
     return render_template("live.html", interval_s=SNAPSHOT_MAX_AGE_S, bucket=bucket)
 
 PICTURE_DIRECTORY = '/home/anton/Desktop'
-@app.route('/')
-def index():
-    return send_from_directory(PICTURE_DIRECTORY , 'test.jpg')
 
 @app.route('/test')
 def test():
