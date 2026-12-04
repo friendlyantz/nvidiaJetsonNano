@@ -38,7 +38,8 @@ SCAN_EVERY_S = 20
 MAX_GAP_S = 150
 PAGE_SIZE = 48
 
-NOT_KITE, KITE, UNSURE = 0, 1, 2
+# RIDER: a person in the water, usually the dark spot below-left of a kite.
+NOT_KITE, KITE, UNSURE, RIDER = 0, 1, 2, 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS frames (
@@ -216,7 +217,8 @@ def index():
     more = review and len(todo) == PAGE_SIZE
     return render_template("label.html", todo=todo, days=days, frames=frames,
                            review=review, page=page, more=more,
-                           kites=counts.get(KITE, 0), not_kites=counts.get(NOT_KITE, 0),
+                           kites=counts.get(KITE, 0), riders=counts.get(RIDER, 0),
+                           not_kites=counts.get(NOT_KITE, 0),
                            unsure=counts.get(UNSURE, 0), unlabelled=counts.get(-1, 0))
 
 
@@ -271,7 +273,8 @@ def save_labels():
     data = request.get_json(force=True)
     stamp = now_text()
     updates = [(value, stamp, int(cid))
-               for key, value in (("kite", KITE), ("unsure", UNSURE), ("not", NOT_KITE))
+               for key, value in (("kite", KITE), ("rider", RIDER), ("unsure", UNSURE),
+                                  ("not", NOT_KITE))
                for cid in data.get(key, [])]
     with db_lock, closing(connect()) as conn:
         conn.executemany("UPDATE candidates SET label = ?, labelled_at = ? WHERE id = ?", updates)

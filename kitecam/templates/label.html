@@ -6,7 +6,7 @@
     <title>Kite labelling</title>
     <style>
         :root { --bg: #111; --panel: #1c1c1c; --text: #ddd; --muted: #888;
-                --kite: #2fbf71; --unsure: #e0a526; }
+                --kite: #2fbf71; --rider: #4a9eff; --unsure: #e0a526; }
         body { margin: 0; padding: 16px; background: var(--bg); color: var(--text);
                font-family: system-ui, sans-serif; }
         h1 { font-size: 1.2em; margin: 0 0 8px; }
@@ -24,10 +24,12 @@
         .tile .meta a { color: var(--muted); }
         .tile.kite { border-color: var(--kite); }
         .tile.unsure { border-color: var(--unsure); }
+        .tile.rider { border-color: var(--rider); }
         .tile .tag { position: absolute; left: 8px; top: 8px; font-size: 0.75em; font-weight: 700;
                      padding: 1px 6px; border-radius: 4px; color: #000; display: none; }
         .tile.kite .tag { display: block; background: var(--kite); }
         .tile.unsure .tag { display: block; background: var(--unsure); }
+        .tile.rider .tag { display: block; background: var(--rider); }
         .bar { position: sticky; bottom: 0; background: var(--bg); padding: 10px 0;
                display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
         button.save { font-size: 1.05em; font-weight: 600; padding: 0.6em 1.2em; border: 0;
@@ -41,19 +43,20 @@
 <body>
     <h1>{% if review %}Review: marked not kite{% else %}Kite labelling{% endif %}</h1>
     <p class="stats">
-        Kites <b>{{ kites }}</b> · not kites <b>{{ not_kites }}</b> · unsure <b>{{ unsure }}</b>
+        Kites <b>{{ kites }}</b> · riders <b>{{ riders }}</b> · not kites <b>{{ not_kites }}</b> · unsure <b>{{ unsure }}</b>
         · to label <b>{{ unlabelled }}</b>
         · frames checked <b>{{ frames[0] }}</b>{% if frames[1] %}, latest {{ frames[1][11:16] }}{% endif %}
     </p>
     {% if review %}
     <p class="help">
         Everything here is marked not kite, most eye-catching first. Tap any kite you missed
-        (tap again for unsure) and save; the rest stay as they are.
+        (again for rider, again for unsure) and save; the rest stay as they are.
         <a class="nav" href="/">Back to labelling</a>
     </p>
     {% else %}
     <p class="help">
-        Tap the kites (green). Tap again for unsure (amber), a third time to clear.
+        Tap the kites (green). Tap again for a rider (blue: a person in the water, usually the
+        dark spot below-left of a kite), again for unsure (amber), once more to clear.
         Save marks everything else on the page as not a kite.
         The small inset is the same spot a minute earlier. "where" shows a wider view.
         <a class="nav" href="/?review=1">Review ones marked not kite</a> ·
@@ -97,23 +100,24 @@
     {% endif %}
 
     <script>
-        var STATES = ['', 'kite', 'unsure'];
+        var STATES = ['', 'kite', 'rider', 'unsure'];
         // In review everything is already "not kite": only send the changes.
         var REVIEW = {{ 'true' if review else 'false' }};
         var tiles = Array.prototype.slice.call(document.querySelectorAll('.tile'));
         function summary() {
             var k = document.querySelectorAll('.tile.kite').length;
             var u = document.querySelectorAll('.tile.unsure').length;
+            var r = document.querySelectorAll('.tile.rider').length;
             var s = document.getElementById('summary');
-            if (s) s.textContent = REVIEW ? k + ' to kite, ' + u + ' to unsure'
-                                          : k + ' kite, ' + u + ' unsure, ' + (tiles.length - k - u) + ' not kite';
+            if (s) s.textContent = REVIEW ? k + ' to kite, ' + r + ' to rider, ' + u + ' to unsure'
+                                          : k + ' kite, ' + r + ' rider, ' + u + ' unsure, ' + (tiles.length - k - r - u) + ' not kite';
         }
         tiles.forEach(function (t) {
             t.addEventListener('click', function (e) {
                 if (e.target.tagName === 'A') return;
                 var i = STATES.indexOf(t.dataset.state || '');
                 var next = STATES[(i + 1) % STATES.length];
-                t.classList.remove('kite', 'unsure');
+                t.classList.remove('kite', 'rider', 'unsure');
                 if (next) t.classList.add(next);
                 t.dataset.state = next;
                 t.querySelector('.tag').textContent = next;
@@ -129,10 +133,11 @@
         }
         var save = document.getElementById('save');
         if (save) save.addEventListener('click', function () {
-            var body = { kite: [], unsure: [], not: [] };
+            var body = { kite: [], rider: [], unsure: [], not: [] };
             tiles.forEach(function (t) {
                 var s = t.dataset.state || '';
                 if (s === 'kite') body.kite.push(+t.dataset.id);
+                else if (s === 'rider') body.rider.push(+t.dataset.id);
                 else if (s === 'unsure') body.unsure.push(+t.dataset.id);
                 else if (!REVIEW) body.not.push(+t.dataset.id);
             });
