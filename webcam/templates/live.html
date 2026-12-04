@@ -34,7 +34,7 @@
     <p>Updates every {{ interval_s }} seconds.</p>
     <p><a class="button" href="https://ko-fi.com/friendlyantz" target="_blank" rel="noopener">🍺 Buy the janitor a beer</a></p>
     <section id="kites" hidden>
-        <h2>Recent kitesurfers</h2>
+        <h2>Recent kiters</h2>
         <p id="lastkite"></p>
         <div class="clips" id="clips"></div>
     </section>
@@ -61,7 +61,7 @@
         }
         setInterval(refresh, intervalMs);
 
-        // Short clips of the latest kitesurfers (kite or rider) the camera spotted.
+        // Short clips of the latest kiters (kite or rider) the camera spotted.
         function ago(at) {
             var s = Date.now() / 1000 - at;
             if (s < 90) return 'just now';
@@ -77,14 +77,14 @@
             fetch('/kites/recent.json').then(function (r) { return r.json(); }).then(function (d) {
                 var box = document.getElementById('kites');
                 if (!d.clips.length) { box.hidden = true; return; }
-                document.getElementById('lastkite').textContent = 'Last kitesurfer spotted ' + ago(d.clips[0].at) + '.';
+                document.getElementById('lastkite').textContent = 'Last kiter spotted ' + ago(d.clips[0].at) + '.';
                 var list = document.getElementById('clips');
                 list.textContent = '';
                 d.clips.forEach(function (c) {
                     var fig = document.createElement('figure');
                     var img = document.createElement('img');
                     img.src = c.url;
-                    img.alt = 'Kitesurfer at ' + clock(c.at);
+                    img.alt = 'Kiter at ' + clock(c.at);
                     img.loading = 'lazy';
                     var cap = document.createElement('figcaption');
                     cap.textContent = clock(c.at) + ' · ' + ago(c.at);
