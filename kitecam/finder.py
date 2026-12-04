@@ -73,6 +73,8 @@ class Water:
         self.polygon = poly
         # Named stretches of water from left to right, by a kite's x position.
         self.zones = cfg.get("zones", [])
+        # Named regions that may overlap zones and each other (e.g. the foil area).
+        self.areas = load_areas(cfg)
         x, y, w, h = cv2.boundingRect(poly)
         # Pad the region so the median near the edges still sees real pixels.
         self.x0, self.y0 = max(0, x - MEDIAN_K), max(0, y - MEDIAN_K)
@@ -235,6 +237,15 @@ class LiveDetector:
     @staticmethod
     def _box(t):
         return {"x": t["x"], "y": t["y"], "w": t["w"], "h": t["h"], "score": t["score"]}
+
+
+def load_areas(cfg):
+    return [{"name": a["name"], "polygon": np.array(a["polygon"], np.int32)} for a in cfg.get("areas", [])]
+
+
+def areas_of(x, y, areas):
+    """Names of the areas containing full-frame (x, y); may be several or none."""
+    return [a["name"] for a in areas if cv2.pointPolygonTest(a["polygon"], (float(x), float(y)), False) >= 0]
 
 
 def zone_of(x, zones):

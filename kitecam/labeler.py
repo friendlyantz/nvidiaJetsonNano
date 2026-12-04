@@ -42,7 +42,10 @@ MAX_GAP_S = 150
 PAGE_SIZE = 48
 
 # RIDER: a person in the water, usually the dark spot below-left of a kite.
-NOT_KITE, KITE, UNSURE, RIDER = 0, 1, 2, 3
+# WING: a handheld wing or sail at the rider (wing foilers, windsurfers). A
+# kite foiler's kite is still KITE and the person still RIDER.
+NOT_KITE, KITE, UNSURE, RIDER, WING = 0, 1, 2, 3, 4
+AREA_BGR = (233, 133, 144)  # #9085e9, violet: named areas like the foil area
 
 # Wind from a nearby official station, for the spot-conditions work. The
 # station is set in a config file on the Jetson, not in git, because it names
@@ -298,7 +301,7 @@ def index():
     more = review and len(todo) == PAGE_SIZE
     return render_template("label.html", todo=todo, days=days, frames=frames,
                            review=review, page=page, more=more,
-                           kites=counts.get(KITE, 0), riders=counts.get(RIDER, 0),
+                           kites=counts.get(KITE, 0), riders=counts.get(RIDER, 0), wings=counts.get(WING, 0),
                            not_kites=counts.get(NOT_KITE, 0),
                            unsure=counts.get(UNSURE, 0), unlabelled=counts.get(-1, 0))
 
@@ -356,8 +359,18 @@ def area_image():
         if lx < view.shape[1] - 60:
             cv2.putText(view, "%s (x %d-%d)" % (z["name"], z["from_x"], z["to_x"]), (lx, y - y0 - 8),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 200, 0), 2)
+    draw_areas(view, finder.load_areas(cfg), x0, y0, 2)
     ok, jpeg = cv2.imencode(".jpg", view, [cv2.IMWRITE_JPEG_QUALITY, 90])
     return Response(jpeg.tobytes(), mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+def draw_areas(view, areas, x0, y0, thickness):
+    """Outline each named area (they may overlap zones and each other)."""
+    for a in areas:
+        pts = a["polygon"] - [x0, y0]
+        cv2.polylines(view, [pts.astype(np.int32)], True, AREA_BGR, thickness, cv2.LINE_AA)
+        lx, ly = int(pts[:, 0].min()) + 6, int(pts[:, 1].max()) + 18
+        cv2.putText(view, a["name"], (lx, ly), cv2.FONT_HERSHEY_SIMPLEX, 0.6, AREA_BGR, thickness, cv2.LINE_AA)
 
 
 def read_only(path):
@@ -389,7 +402,7 @@ def load_day(day):
     start, end = day_bounds(day)
     with open(WATER_PATH) as f:
         cfg = json.load(f)
-    zones, area = cfg.get("zones", []), cfg["valid_from"]
+    zones, area, areas = cfg.get("zones", []), cfg["valid_from"], finder.load_areas(cfg)
     tracks, other_area = [], 0
     if os.path.exists(TRACKS_DB):
         with read_only(TRACKS_DB) as conn:
@@ -409,7 +422,7 @@ def load_day(day):
                     " WHERE substr(observed, 1, 10) = ? ORDER BY observed", (day,)):
                 t = time.mktime(time.strptime(observed, "%Y-%m-%d %H:%M:%S"))
                 wind.append({"t": t, "observed": observed[11:16], "speed": speed, "gust": gust, "dir": name})
-    return start, zones, tracks, other_area, wind
+    return start, zones, areas, tracks, other_area, wind
 
 
 def wind_near(wind, t, within_s=1800):
@@ -436,21 +449,26 @@ def tracks_page():
 @app.route("/tracks/day.json")
 def tracks_day():
     day = valid_day(request.args.get("day"))
-    start, zones, tracks, other_area, wind = load_day(day)
+    start, zones, areas, tracks, other_area, wind = load_day(day)
     names = [z["name"] for z in zones]
+    area_names = [a["name"] for a in areas]
     bins = {}
     rows = []
     for t in tracks:
         pts = t["path"]
         xs = [p[1] + p[3] / 2.0 for p in pts]
         in_zone = [finder.zone_of(x, zones) for x in xs]
+        in_areas = [finder.areas_of(x, p[2] + p[4] / 2.0, areas) for x, p in zip(xs, pts)]
         for i, p in enumerate(pts):
             # Each sighting stands for the time until the next one (capped),
             # so a bin's total / BIN_S is the average number of kites seen.
             dt = min(pts[i + 1][0] - p[0], 2.0) if i + 1 < len(pts) else 1.0
-            b = bins.setdefault(int((p[0] - start) // BIN_S), {"zones": {}, "move": 0.0, "move_s": 0.0, "ids": set()})
+            b = bins.setdefault(int((p[0] - start) // BIN_S),
+                                {"zones": {}, "areas": {}, "move": 0.0, "move_s": 0.0, "ids": set()})
             if in_zone[i]:
                 b["zones"][in_zone[i]] = b["zones"].get(in_zone[i], 0.0) + dt
+            for a in in_areas[i]:
+                b["areas"][a] = b["areas"].get(a, 0.0) + dt
             b["ids"].add(t["id"])
             if i + 1 < len(pts) and pts[i + 1][0] - p[0] <= 2.0:
                 b["move"] += abs(xs[i + 1] - xs[i])
@@ -461,6 +479,8 @@ def tracks_day():
         rows.append({"id": t["id"], "start": time.strftime("%H:%M:%S", time.localtime(t["started"])),
                      "seconds": round(t["ended"] - t["started"]), "hits": t["hits"],
                      "zones": {n: round(in_zone.count(n) / float(len(in_zone)), 2) for n in names if n in in_zone},
+                     "areas": {a: round(sum(a in ia for ia in in_areas) / float(len(in_areas)), 2)
+                               for a in area_names if any(a in ia for ia in in_areas)},
                      "x_from": round(min(xs)), "x_to": round(max(xs)),
                      "speed": round(sum(abs(b - a) for a, b in zip(xs, xs[1:])) / secs, 1),
                      "wind": w and w["speed"], "clip": clip})
@@ -473,10 +493,11 @@ def tracks_day():
         w = wind_near(wind, start + k * BIN_S + BIN_S / 2, within_s=900)
         out_bins.append({"s": k * BIN_S,
                          "zones": {n: round((b["zones"].get(n, 0.0) if b else 0.0) / BIN_S, 2) for n in names},
+                         "areas": {a: round((b["areas"].get(a, 0.0) if b else 0.0) / BIN_S, 2) for a in area_names},
                          "tracks": len(b["ids"]) if b else 0,
                          "speed": round(b["move"] / b["move_s"], 1) if b and b["move_s"] else None,
                          "wind": w and w["speed"], "gust": w and w["gust"]})
-    response = jsonify(day=day, from_s=from_s, to_s=to_s, bin_s=BIN_S, zones=names, bins=out_bins,
+    response = jsonify(day=day, from_s=from_s, to_s=to_s, bin_s=BIN_S, zones=names, areas=area_names, bins=out_bins,
                        wind=[{"s": w["t"] - start, "observed": w["observed"], "speed": w["speed"],
                               "gust": w["gust"], "dir": w["dir"]} for w in wind],
                        tracks=list(reversed(rows)), other_area=other_area)
@@ -488,7 +509,7 @@ def tracks_day():
 def tracks_map():
     """That day's tracks over a dimmed midday frame, coloured by station wind."""
     day = valid_day(request.args.get("day"))
-    start, zones, tracks, other_area, wind = load_day(day)
+    start, zones, areas, tracks, other_area, wind = load_day(day)
     # Background: a frame from the current camera position (taken after the
     # water area was set), as close to midday as there is that day.
     with open(WATER_PATH) as f:
@@ -521,6 +542,7 @@ def tracks_map():
         lx = max(z["from_x"], x) - x0 + 6
         if lx < view.shape[1] - 60:
             cv2.putText(view, z["name"], (lx, y - y0 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, bgr("#c3c2b7"), 1, cv2.LINE_AA)
+    draw_areas(view, areas, x0, y0, 1)
     for t in tracks:
         reading = wind_near(wind, t["started"])
         colour = bgr(wind_band(reading and reading["speed"])[0])
@@ -537,7 +559,7 @@ def save_labels():
     data = request.get_json(force=True)
     stamp = now_text()
     updates = [(value, stamp, int(cid))
-               for key, value in (("kite", KITE), ("rider", RIDER), ("unsure", UNSURE),
+               for key, value in (("kite", KITE), ("rider", RIDER), ("wing", WING), ("unsure", UNSURE),
                                   ("not", NOT_KITE))
                for cid in data.get(key, [])]
     with db_lock, closing(connect()) as conn:

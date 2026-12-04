@@ -195,7 +195,7 @@ def detectKites():
             views.append((now, view))
             live_state = {"ready": ready, "checked": time.time(), "kites": detector.kites(),
                           "maybe": detector.maybe(), "area": detector.water.polygon,
-                          "zones": detector.water.zones}
+                          "zones": detector.water.zones, "areas": detector.water.areas}
             for track in detector.ended:
                 if track["hits"] < 2:
                     continue
@@ -315,6 +315,12 @@ def draw_live(view, state):
             label_x = max(int(z["from_x"]) - ox, 0) + 4
             if label_x < view.shape[1] - 40:
                 cv2.putText(view, z["name"], (label_x, top - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 200, 0), 1)
+        # Named areas (e.g. the foil area) may overlap the zones.
+        for a in state.get("areas", []):
+            pts = (a["polygon"] - [ox, oy]).astype(np.int32)
+            cv2.polylines(view, [pts], True, (233, 133, 144), 1, cv2.LINE_AA)
+            cv2.putText(view, a["name"], (int(pts[:, 0].min()) + 4, int(pts[:, 1].max()) + 14),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, (233, 133, 144), 1, cv2.LINE_AA)
     for k in state["maybe"]:
         x, y = int(k["x"]) - ox, int(k["y"]) - oy
         cv2.rectangle(view, (x - pad, y - pad), (x + k["w"] + pad, y + k["h"] + pad), (0, 215, 255), 1)

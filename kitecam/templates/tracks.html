@@ -64,7 +64,8 @@
         </div>
         <img id="map" src="/tracks/map.jpg?day={{ day }}" alt="The day's kite tracks drawn over the bay, coloured by station wind">
         <p class="note">Each line is one kite's path; the dot is where it was last seen. Colour is the station wind at
-            the time, lighter = stronger. Dashed lines are the zone borders.</p>
+            the time, lighter = stronger. Dashed lines are the zone borders; violet outlines are named areas
+            (e.g. the foil area), which can overlap the zones.</p>
     </section>
 
     <section class="card">
@@ -221,6 +222,7 @@
                     return '<i class="chip" style="background:' + zoneColour(zi) + '"></i>' + z + ' <b>' + b.zones[z].toFixed(2) + '</b>';
                 }).join('<br>');
                 html += '<br>' + total.toFixed(2) + ' kites on average · ' + b.tracks + ' track' + (b.tracks === 1 ? '' : 's');
+                (d.areas || []).forEach(function (a) { html += '<br>in the ' + a + ' <b>' + b.areas[a].toFixed(2) + '</b>'; });
                 if (b.speed !== null) html += '<br>sideways ' + b.speed + ' px/s';
                 var w = nearestWind(d, mid);
                 html += '<br>' + (w ? 'wind ' + w.speed + ' kt' + (w.gust !== null ? ', gusts ' + w.gust : '') + (w.dir ? ' (' + w.dir + ', ' + w.observed + ')' : '') : 'no wind reading');
@@ -258,7 +260,7 @@
         function tables(d) {
             var t = document.getElementById('bin-table');
             var head = t.createTHead().insertRow();
-            ['Time'].concat(d.zones, ['Total', 'Tracks', 'Wind kt', 'Gust kt']).forEach(function (h, i) { cell(head, h, i > 0); });
+            ['Time'].concat(d.zones, ['Total'], d.areas || [], ['Tracks', 'Wind kt', 'Gust kt']).forEach(function (h, i) { cell(head, h, i > 0); });
             var body = t.createTBody();
             d.bins.forEach(function (b) {
                 var total = d.zones.reduce(function (a, z) { return a + b.zones[z]; }, 0);
@@ -266,18 +268,21 @@
                 var r = body.insertRow();
                 cell(r, hhmm(b.s) + '–' + hhmm(b.s + d.bin_s));
                 d.zones.forEach(function (z) { cell(r, b.zones[z].toFixed(2), true); });
-                cell(r, total.toFixed(2), true); cell(r, b.tracks, true);
+                cell(r, total.toFixed(2), true);
+                (d.areas || []).forEach(function (a) { cell(r, b.areas[a].toFixed(2), true); });
+                cell(r, b.tracks, true);
                 cell(r, b.wind === null ? '' : b.wind, true); cell(r, b.gust === null ? '' : b.gust, true);
             });
 
             var tt = document.getElementById('track-table');
             var th = tt.createTHead().insertRow();
-            ['Start', 'Seconds', 'Zones', 'x from–to', 'Sideways px/s', 'Wind kt', 'Clip'].forEach(function (h, i) { cell(th, h, i === 1 || i === 4 || i === 5); });
+            ['Start', 'Seconds', 'Zones', 'Areas', 'x from–to', 'Sideways px/s', 'Wind kt', 'Clip'].forEach(function (h, i) { cell(th, h, i === 1 || i === 5 || i === 6); });
             var tb = tt.createTBody();
             d.tracks.slice(0, 300).forEach(function (k) {
                 var r = tb.insertRow();
                 cell(r, k.start); cell(r, k.seconds, true);
                 cell(r, Object.keys(k.zones).map(function (z) { return z + ' ' + Math.round(k.zones[z] * 100) + '%'; }).join(', '));
+                cell(r, Object.keys(k.areas || {}).map(function (a) { return a + ' ' + Math.round(k.areas[a] * 100) + '%'; }).join(', '));
                 cell(r, k.x_from + '–' + k.x_to); cell(r, k.speed, true); cell(r, k.wind === null ? '' : k.wind, true);
                 if (k.clip) {
                     var a = document.createElement('a');
