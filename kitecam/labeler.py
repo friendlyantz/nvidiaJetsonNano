@@ -30,7 +30,7 @@ DATA_DIR = os.environ.get("KITECAM_DATA_DIR", "/srv/kitecam/data")
 CROPS_DIR = os.path.join(DATA_DIR, "candidates")
 DB_PATH = os.path.join(DATA_DIR, "kitecam.db")
 WATER_PATH = os.path.join(HERE, "water.json")
-PORT = 5001
+PORT = int(os.environ.get("KITECAM_LABELER_PORT", "5001"))
 SCAN_EVERY_S = 20
 # To tell what's new, the previous sample must be about a minute old.
 MAX_GAP_S = 150
@@ -122,13 +122,22 @@ class Scanner:
             if frame is not None and before is not None:
                 found = finder.find(frame, before, self.water)
 
+        # A frame can be checked again after the water area changes (delete
+        # its row from frames). Skip candidates it already has, so labels stay.
+        with closing(connect()) as conn:
+            known = [(r[0] + r[2] // 2, r[1] + r[3] // 2) for r in conn.execute(
+                "SELECT x, y, w, h FROM candidates WHERE frame = ?", (path,))]
+        found = [c for c in found
+                 if all(abs(c["x"] + c["w"] // 2 - kx) > 8 or abs(c["y"] + c["h"] // 2 - ky) > 8
+                        for kx, ky in known)]
+
         rows = []
         day_dir = os.path.join(CROPS_DIR, taken.strftime("%Y-%m-%d"))
         if found:
             os.makedirs(day_dir, exist_ok=True)
-        for i, c in enumerate(found):
+        for c in found:
             cx, cy = c["x"] + c["w"] // 2, c["y"] + c["h"] // 2
-            stem = os.path.join(day_dir, "%s_%02d" % (taken.strftime("%H%M%S"), i))
+            stem = os.path.join(day_dir, "%s_%d_%d" % (taken.strftime("%H%M%S"), cx, cy))
             cv2.imwrite(stem + ".png", finder.crop(frame, cx, cy))
             cv2.imwrite(stem + "_prev.png", finder.crop(before, cx, cy))
             rows.append((path, prev[0], taken.strftime("%Y-%m-%d %H:%M:%S"), c["x"], c["y"],
@@ -140,7 +149,7 @@ class Scanner:
                 "INSERT INTO candidates (frame, prev_frame, taken, x, y, w, h, area, score, busy,"
                 " crop, prev_crop) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
             conn.execute("INSERT OR REPLACE INTO frames (path, taken, candidates) VALUES (?, ?, ?)",
-                         (path, taken.strftime("%Y-%m-%d %H:%M:%S"), len(found)))
+                         (path, taken.strftime("%Y-%m-%d %H:%M:%S"), len(found) + len(known)))
             conn.commit()
 
 
@@ -181,18 +190,30 @@ def candidate(cid):
 
 @app.route("/")
 def index():
+    # ?review=1 pages through what's already marked not kite, strongest
+    # first (kites stand out most), to catch any that were missed.
+    review = request.args.get("review") == "1"
+    page = max(0, request.args.get("page", 0, type=int))
     with closing(connect()) as conn:
-        # Quiet spots first, newest first: that's where kites show up.
-        todo = conn.execute(
-            "SELECT id, taken, score, busy FROM candidates WHERE label IS NULL"
-            " ORDER BY busy, taken DESC, score DESC LIMIT ?", (PAGE_SIZE,)).fetchall()
+        if review:
+            todo = conn.execute(
+                "SELECT id, taken, score, busy FROM candidates WHERE label = ?"
+                " ORDER BY score DESC, taken DESC LIMIT ? OFFSET ?",
+                (NOT_KITE, PAGE_SIZE, page * PAGE_SIZE)).fetchall()
+        else:
+            # Quiet spots first, newest first: that's where kites show up.
+            todo = conn.execute(
+                "SELECT id, taken, score, busy FROM candidates WHERE label IS NULL"
+                " ORDER BY busy, taken DESC, score DESC LIMIT ?", (PAGE_SIZE,)).fetchall()
         counts = {row[0]: row[1] for row in conn.execute(
             "SELECT IFNULL(label, -1), COUNT(*) FROM candidates GROUP BY label")}
         days = conn.execute(
             "SELECT substr(taken, 1, 10) AS day, COUNT(*) AS n FROM candidates"
             " WHERE label IS NULL GROUP BY day ORDER BY day DESC").fetchall()
         frames = conn.execute("SELECT COUNT(*), MAX(taken) FROM frames").fetchone()
+    more = review and len(todo) == PAGE_SIZE
     return render_template("label.html", todo=todo, days=days, frames=frames,
+                           review=review, page=page, more=more,
                            kites=counts.get(KITE, 0), not_kites=counts.get(NOT_KITE, 0),
                            unsure=counts.get(UNSURE, 0), unlabelled=counts.get(-1, 0))
 

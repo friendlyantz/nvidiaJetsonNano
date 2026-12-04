@@ -35,20 +35,30 @@
         button.day { font-size: 0.85em; padding: 0.35em 0.7em; border-radius: 6px; cursor: pointer;
                      background: var(--panel); color: var(--text); border: 1px solid #444; }
         .days { margin-top: 18px; }
+        a.nav { color: var(--text); }
     </style>
 </head>
 <body>
-    <h1>Kite labelling</h1>
+    <h1>{% if review %}Review: marked not kite{% else %}Kite labelling{% endif %}</h1>
     <p class="stats">
         Kites <b>{{ kites }}</b> · not kites <b>{{ not_kites }}</b> · unsure <b>{{ unsure }}</b>
         · to label <b>{{ unlabelled }}</b>
         · frames checked <b>{{ frames[0] }}</b>{% if frames[1] %}, latest {{ frames[1][11:16] }}{% endif %}
     </p>
+    {% if review %}
+    <p class="help">
+        Everything here is marked not kite, most eye-catching first. Tap any kite you missed
+        (tap again for unsure) and save; the rest stay as they are.
+        <a class="nav" href="/">Back to labelling</a>
+    </p>
+    {% else %}
     <p class="help">
         Tap the kites (green). Tap again for unsure (amber), a third time to clear.
         Save marks everything else on the page as not a kite.
         The small inset is the same spot a minute earlier. "where" shows a wider view.
+        <a class="nav" href="/?review=1">Review ones marked not kite</a>
     </p>
+    {% endif %}
 
     {% if todo %}
     <div class="grid">
@@ -65,14 +75,18 @@
         {% endfor %}
     </div>
     <div class="bar">
-        <button class="save" id="save">Save page</button>
+        <button class="save" id="save">{% if review %}Save changes{% else %}Save page{% endif %}</button>
         <span class="stats" id="summary"></span>
+        {% if review and page > 0 %}<a class="nav" href="/?review=1&amp;page={{ page - 1 }}">← previous</a>{% endif %}
+        {% if more %}<a class="nav" href="/?review=1&amp;page={{ page + 1 }}">next page →</a>{% endif %}
     </div>
+    {% elif review %}
+    <p>Nothing marked not kite{% if page > 0 %} on this page{% endif %}.</p>
     {% else %}
     <p>Nothing to label right now. New candidates appear about a minute after each frame.</p>
     {% endif %}
 
-    {% if days %}
+    {% if days and not review %}
     <div class="days">
         <p class="help">Sure nobody was kiting on a day? Mark all of that day's remaining candidates as not kites:</p>
         {% for d in days %}
@@ -83,12 +97,15 @@
 
     <script>
         var STATES = ['', 'kite', 'unsure'];
+        // In review everything is already "not kite": only send the changes.
+        var REVIEW = {{ 'true' if review else 'false' }};
         var tiles = Array.prototype.slice.call(document.querySelectorAll('.tile'));
         function summary() {
             var k = document.querySelectorAll('.tile.kite').length;
             var u = document.querySelectorAll('.tile.unsure').length;
             var s = document.getElementById('summary');
-            if (s) s.textContent = k + ' kite, ' + u + ' unsure, ' + (tiles.length - k - u) + ' not kite';
+            if (s) s.textContent = REVIEW ? k + ' to kite, ' + u + ' to unsure'
+                                          : k + ' kite, ' + u + ' unsure, ' + (tiles.length - k - u) + ' not kite';
         }
         tiles.forEach(function (t) {
             t.addEventListener('click', function (e) {
@@ -114,7 +131,9 @@
             var body = { kite: [], unsure: [], not: [] };
             tiles.forEach(function (t) {
                 var s = t.dataset.state || '';
-                (s === 'kite' ? body.kite : s === 'unsure' ? body.unsure : body.not).push(+t.dataset.id);
+                if (s === 'kite') body.kite.push(+t.dataset.id);
+                else if (s === 'unsure') body.unsure.push(+t.dataset.id);
+                else if (!REVIEW) body.not.push(+t.dataset.id);
             });
             save.disabled = true;
             post('/label', body).then(function () { location.reload(); })
