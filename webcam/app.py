@@ -37,6 +37,11 @@ stop_requested = threading.Event()
 # How long browsers and Cloudflare may cache /latest.jpg. The /live page
 # refreshes on the same interval.
 SNAPSHOT_MAX_AGE_S = 3
+# The recent-kiters list is shared the same way, in 30 s slots.
+RECENT_EVERY_S = 30
+# How long Cloudflare may keep the page itself (only with a Cache Rule for
+# the page in the dashboard; it doesn't cache HTML on its own).
+PAGE_MAX_AGE_S = 30
 
 global last_minute 
 last_minute = datetime.datetime.now().minute
@@ -454,6 +459,10 @@ def streamFrames():
 # interval no matter how many people are watching.
 @app.route("/latest.jpg")
 def latest_snapshot():
+    # A cached page can be up to PAGE_MAX_AGE_S old, so allow that many slots back.
+    off = off_slot(SNAPSHOT_MAX_AGE_S, PAGE_MAX_AGE_S // SNAPSHOT_MAX_AGE_S + 2)
+    if off:
+        return off
     with frame_ready:
         jpeg = latest_jpeg
     if jpeg is None:
@@ -461,6 +470,28 @@ def latest_snapshot():
             headers={"Retry-After": str(SNAPSHOT_MAX_AGE_S), "Cache-Control": "no-store"})
     return Response(jpeg, mimetype="image/jpeg",
         headers={"Cache-Control": "public, max-age=%d" % SNAPSHOT_MAX_AGE_S})
+
+def off_slot(interval_s, window):
+    """A redirect to the current shared URL if the request isn't for one.
+
+    Cloudflare keys its cache on the full URL, so a made-up ?t= (or any
+    other parameter) would skip the cache and pull a fresh copy from home
+    each time. Only ?t= within window slots of now is served; anything
+    else is sent to the current slot, which is cached."""
+    now = int(time.time() // interval_s)
+    t = request.args.get("t")
+    if set(request.args) <= {"t"}:
+        if t is None:
+            return None
+        try:
+            if abs(int(t) - now) <= window:
+                return None
+        except ValueError:
+            pass
+    response = redirect("%s?t=%d" % (request.path, now))
+    response.autocorrect_location_header = False
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 # The homepage is the live page: Cloudflare serves its images from cache,
 # while the old homepage (a 200 KB still) came from the home connection on
@@ -482,7 +513,10 @@ def live():
     # is a shared URL. A bare /latest.jpg would sit in browser caches for
     # hours, because Cloudflare raises the browser max-age to 4 h.
     bucket = int(time.time() // SNAPSHOT_MAX_AGE_S)
-    return render_template("live.html", interval_s=SNAPSHOT_MAX_AGE_S, bucket=bucket, links=page_links())
+    response = Response(render_template("live.html", interval_s=SNAPSHOT_MAX_AGE_S, bucket=bucket,
+                                        recent_s=RECENT_EVERY_S, links=page_links()))
+    response.headers["Cache-Control"] = "public, max-age=%d" % PAGE_MAX_AGE_S
+    return response
 
 # LAN only while kite detection is being tuned: the public view with boxes
 # around detected kites, about once a second.
@@ -515,15 +549,19 @@ def preview_status():
     response.headers["Cache-Control"] = "no-store"
     return response
 
-# The newest kite clips for the public page. Not cached by Cloudflare (JSON),
-# but tiny, and the page asks only every 30 s.
-@app.route("/kites/recent.json")
+# The newest kite clips for the public page. Served as .js because Cloudflare
+# caches by file extension and leaves .json alone; the page asks for the
+# current 30 s slot (?t=), like the image, so every viewer shares one copy.
+@app.route("/kites/recent.js")
 def recent_kites():
+    off = off_slot(RECENT_EVERY_S, 2)
+    if off:
+        return off
     clips = [c for c in recent_clips if c["at"] >= time.time() - CLIP_KEEP_S][:RECENT_SHOWN]
-    response = jsonify(clips=[{"url": "/kites/" + c["file"], "at": c["at"], "seconds": c["seconds"]}
-                              for c in clips])
-    response.headers["Cache-Control"] = "public, max-age=15"
-    return response
+    body = json.dumps({"clips": [{"url": "/kites/" + c["file"], "at": c["at"], "seconds": c["seconds"]}
+                                 for c in clips]})
+    return Response(body, mimetype="application/json",
+                    headers={"Cache-Control": "public, max-age=%d" % RECENT_EVERY_S})
 
 @app.route("/kites/<day>/<name>.gif")
 def kite_clip(day, name):
