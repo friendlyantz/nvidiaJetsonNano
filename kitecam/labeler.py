@@ -51,6 +51,14 @@ NOT_KITE, KITE, UNSURE, RIDER = 0, 1, 2, 3
 # (its per-station web pages refuse them). Observations change every 10 min.
 CONFIG_PATH = os.environ.get("KITECAM_CONFIG", "/srv/kitecam/config.json")
 WIND_DB = os.path.join(DATA_DIR, "wind.db")
+# Kite tracks logged by the camera server's live detector (read-only here).
+TRACKS_DB = os.environ.get("KITECAM_TRACKS_DB", os.path.join(DATA_DIR, "tracks.db"))
+BIN_S = 600
+# Map colours by station wind, light = stronger (validated ordinal ramp on
+# the dark surface). Upper bounds in knots; None = no reading near the track.
+WIND_BANDS = [(12, "#3987e5", "under 12 kt"), (18, "#6da7ec", "12-18 kt"),
+              (24, "#9ec5f4", "18-24 kt"), (999, "#cde2fb", "24 kt and up")]
+NO_WIND = ("#898781", "no wind reading")
 WIND_EVERY_S = 600
 WIND_SCHEMA = """
 CREATE TABLE IF NOT EXISTS wind (
@@ -349,6 +357,178 @@ def area_image():
             cv2.putText(view, "%s (x %d-%d)" % (z["name"], z["from_x"], z["to_x"]), (lx, y - y0 - 8),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 200, 0), 2)
     ok, jpeg = cv2.imencode(".jpg", view, [cv2.IMWRITE_JPEG_QUALITY, 90])
+    return Response(jpeg.tobytes(), mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+def read_only(path):
+    return closing(sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=10))
+
+
+def day_bounds(day):
+    """Unix times of local midnight at the start and end of day (YYYY-MM-DD)."""
+    d = datetime.datetime.strptime(day, "%Y-%m-%d")
+    return (time.mktime(d.timetuple()), time.mktime((d + datetime.timedelta(days=1)).timetuple()))
+
+
+def valid_day(day):
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", day or ""):
+        abort(400)
+    return day
+
+
+def wind_band(speed):
+    if speed is None:
+        return NO_WIND
+    for upper, colour, name in WIND_BANDS:
+        if speed < upper:
+            return colour, name
+
+
+def load_day(day):
+    """Tracks (current water area only), wind readings and zones for one day."""
+    start, end = day_bounds(day)
+    with open(WATER_PATH) as f:
+        cfg = json.load(f)
+    zones, area = cfg.get("zones", []), cfg["valid_from"]
+    tracks, other_area = [], 0
+    if os.path.exists(TRACKS_DB):
+        with read_only(TRACKS_DB) as conn:
+            for tid, started, ended, hits, track_area, clip, path in conn.execute(
+                    "SELECT id, started, ended, hits, area, clip, path FROM tracks"
+                    " WHERE started >= ? AND started < ? ORDER BY started", (start, end)):
+                if track_area != area:
+                    other_area += 1  # logged before the camera moved
+                    continue
+                tracks.append({"id": tid, "started": started, "ended": ended, "hits": hits,
+                               "clip": clip, "path": json.loads(path)})
+    wind = []
+    if os.path.exists(WIND_DB):
+        with read_only(WIND_DB) as conn:
+            for observed, speed, gust, deg, name in conn.execute(
+                    "SELECT observed, speed_kt, gust_kt, dir_deg, dir FROM wind"
+                    " WHERE substr(observed, 1, 10) = ? ORDER BY observed", (day,)):
+                t = time.mktime(time.strptime(observed, "%Y-%m-%d %H:%M:%S"))
+                wind.append({"t": t, "observed": observed[11:16], "speed": speed, "gust": gust, "dir": name})
+    return start, zones, tracks, other_area, wind
+
+
+def wind_near(wind, t, within_s=1800):
+    best = min(wind, key=lambda w: abs(w["t"] - t), default=None)
+    return best if best is not None and abs(best["t"] - t) <= within_s else None
+
+
+@app.route("/tracks")
+def tracks_page():
+    days = []
+    if os.path.exists(TRACKS_DB):
+        with read_only(TRACKS_DB) as conn:
+            days = [r[0] for r in conn.execute(
+                "SELECT DISTINCT date(started, 'unixepoch', 'localtime') FROM tracks ORDER BY 1 DESC")]
+    today = datetime.date.today().isoformat()
+    if today not in days:
+        days.insert(0, today)
+    day = request.args.get("day") or days[0]
+    valid_day(day)
+    return render_template("tracks.html", day=day, days=days,
+                           bands=[(c, n) for _, c, n in WIND_BANDS] + [NO_WIND])
+
+
+@app.route("/tracks/day.json")
+def tracks_day():
+    day = valid_day(request.args.get("day"))
+    start, zones, tracks, other_area, wind = load_day(day)
+    names = [z["name"] for z in zones]
+    bins = {}
+    rows = []
+    for t in tracks:
+        pts = t["path"]
+        xs = [p[1] + p[3] / 2.0 for p in pts]
+        in_zone = [finder.zone_of(x, zones) for x in xs]
+        for i, p in enumerate(pts):
+            # Each sighting stands for the time until the next one (capped),
+            # so a bin's total / BIN_S is the average number of kites seen.
+            dt = min(pts[i + 1][0] - p[0], 2.0) if i + 1 < len(pts) else 1.0
+            b = bins.setdefault(int((p[0] - start) // BIN_S), {"zones": {}, "move": 0.0, "move_s": 0.0, "ids": set()})
+            if in_zone[i]:
+                b["zones"][in_zone[i]] = b["zones"].get(in_zone[i], 0.0) + dt
+            b["ids"].add(t["id"])
+            if i + 1 < len(pts) and pts[i + 1][0] - p[0] <= 2.0:
+                b["move"] += abs(xs[i + 1] - xs[i])
+                b["move_s"] += pts[i + 1][0] - p[0]
+        secs = max(t["ended"] - t["started"], 1.0)
+        w = wind_near(wind, t["started"])
+        clip = t["clip"] if t["clip"] and os.path.exists(os.path.join(DATA_DIR, "clips", t["clip"])) else None
+        rows.append({"id": t["id"], "start": time.strftime("%H:%M:%S", time.localtime(t["started"])),
+                     "seconds": round(t["ended"] - t["started"]), "hits": t["hits"],
+                     "zones": {n: round(in_zone.count(n) / float(len(in_zone)), 2) for n in names if n in in_zone},
+                     "x_from": round(min(xs)), "x_to": round(max(xs)),
+                     "speed": round(sum(abs(b - a) for a, b in zip(xs, xs[1:])) / secs, 1),
+                     "wind": w and w["speed"], "clip": clip})
+    data_s = [k * BIN_S for k in bins] + [w["t"] - start for w in wind]
+    from_s = min([7 * 3600] + data_s) // BIN_S * BIN_S
+    to_s = -(-max([21 * 3600] + data_s) // BIN_S) * BIN_S
+    out_bins = []
+    for k in range(int(from_s // BIN_S), int(to_s // BIN_S)):
+        b = bins.get(k)
+        w = wind_near(wind, start + k * BIN_S + BIN_S / 2, within_s=900)
+        out_bins.append({"s": k * BIN_S,
+                         "zones": {n: round((b["zones"].get(n, 0.0) if b else 0.0) / BIN_S, 2) for n in names},
+                         "tracks": len(b["ids"]) if b else 0,
+                         "speed": round(b["move"] / b["move_s"], 1) if b and b["move_s"] else None,
+                         "wind": w and w["speed"], "gust": w and w["gust"]})
+    response = jsonify(day=day, from_s=from_s, to_s=to_s, bin_s=BIN_S, zones=names, bins=out_bins,
+                       wind=[{"s": w["t"] - start, "observed": w["observed"], "speed": w["speed"],
+                              "gust": w["gust"], "dir": w["dir"]} for w in wind],
+                       tracks=list(reversed(rows)), other_area=other_area)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.route("/tracks/map.jpg")
+def tracks_map():
+    """That day's tracks over a dimmed midday frame, coloured by station wind."""
+    day = valid_day(request.args.get("day"))
+    start, zones, tracks, other_area, wind = load_day(day)
+    # Background: a frame from the current camera position (taken after the
+    # water area was set), as close to midday as there is that day.
+    with open(WATER_PATH) as f:
+        valid_from = datetime.datetime.strptime(json.load(f)["valid_from"], "%Y-%m-%d %H:%M:%S")
+    files = [f for f in sorted(glob.glob(os.path.join(SAMPLES_DIR, day, "*.jpg")))
+             if (taken_at(f) or valid_from) >= valid_from]
+    if files:
+        midday = lambda f: abs(int(os.path.basename(f)[:6]) - 130000)
+        frame = finder.load_frame(min(files, key=midday))
+    else:
+        recent = sorted(glob.glob(os.path.join(SAMPLES_DIR, "*", "*.jpg")))[-3:]
+        frame = finder.load_frame(recent[0]) if recent else None
+    if frame is None:
+        abort(404)
+    with open(WATER_PATH) as f:
+        poly = np.array(json.load(f)["polygon"], np.int32)
+    x, y, w, h = cv2.boundingRect(poly)
+    x0, y0 = max(0, x - 120), max(0, y - 80)
+    x1, y1 = min(frame.shape[1], x + w + 120), min(frame.shape[0], y + h + 80)
+    grey = cv2.cvtColor(frame[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
+    view = cv2.cvtColor((grey * 0.45).astype(np.uint8), cv2.COLOR_GRAY2BGR)
+    bgr = lambda hexc: tuple(int(hexc[i:i + 2], 16) for i in (5, 3, 1))
+    muted = bgr("#898781")
+    cv2.polylines(view, [poly - [x0, y0]], True, muted, 1, cv2.LINE_AA)
+    for z in zones:
+        zx = z["from_x"] - x0
+        if 0 < zx < view.shape[1]:
+            for yy in range(y - y0, y + h - y0, 10):
+                cv2.line(view, (zx, yy), (zx, yy + 5), muted, 1)
+        lx = max(z["from_x"], x) - x0 + 6
+        if lx < view.shape[1] - 60:
+            cv2.putText(view, z["name"], (lx, y - y0 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, bgr("#c3c2b7"), 1, cv2.LINE_AA)
+    for t in tracks:
+        reading = wind_near(wind, t["started"])
+        colour = bgr(wind_band(reading and reading["speed"])[0])
+        pts = np.array([[int(p[1] + p[3] / 2) - x0, int(p[2] + p[4] / 2) - y0] for p in t["path"]], np.int32)
+        if len(pts) > 1:
+            cv2.polylines(view, [pts], False, colour, 2, cv2.LINE_AA)
+        cv2.circle(view, tuple(int(v) for v in pts[-1]), 3, colour, -1, cv2.LINE_AA)
+    ok, jpeg = cv2.imencode(".jpg", view, [cv2.IMWRITE_JPEG_QUALITY, 88])
     return Response(jpeg.tobytes(), mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
