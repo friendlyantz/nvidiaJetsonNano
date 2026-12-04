@@ -14,7 +14,7 @@ import threading
 import traceback
 import pdb
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 from flask import Response, Flask, abort, jsonify, redirect, render_template, request, send_from_directory
 
 # The kite finder lives in ../kitecam, shared with the labelling service.
@@ -208,15 +208,19 @@ def save_clip(track, views):
     x0 = min(max((min(xs) + max(xs)) // 2 - w // 2, 0), view_w - w)
     y0 = min(max((min(ys) + max(ys)) // 2 - h // 2, 0), view_h - h)
     images = []
+    marker = CLIP_COLOURS - 1
     for t, v in frames:
-        crop = v[y0:y0 + h, x0:x0 + w].copy()
+        rgb = Image.fromarray(cv2.cvtColor(v[y0:y0 + h, x0:x0 + w], cv2.COLOR_BGR2RGB))
+        # No dithering: its speckle compresses badly and the water is smooth.
+        im = rgb.convert("P", palette=Image.ADAPTIVE, colors=marker, dither=Image.NONE)
+        # The last palette slot is kept for the green box. Drawn before the
+        # colour reduction, its thin line came out grey or black.
+        im.putpalette(im.getpalette()[:3 * marker] + [0, 255, 0])
         p = min(path, key=lambda p: abs(p[0] - t))
         if abs(p[0] - t) <= 1.5:
             x, y = p[1] - ox - x0, p[2] - oy - y0
-            cv2.rectangle(crop, (x - 6, y - 6), (x + p[3] + 6, y + p[4] + 6), (0, 255, 0), 1)
-        rgb = Image.fromarray(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB))
-        # No dithering: its speckle compresses badly and the water is smooth.
-        images.append(rgb.convert("P", palette=Image.ADAPTIVE, colors=CLIP_COLOURS, dither=Image.NONE))
+            ImageDraw.Draw(im).rectangle([x - 6, y - 6, x + p[3] + 6, y + p[4] + 6], outline=marker)
+        images.append(im)
 
     started = datetime.datetime.fromtimestamp(path[0][0])
     name = os.path.join(started.strftime("%Y-%m-%d"),
