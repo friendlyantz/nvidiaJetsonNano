@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Kite preview</title>
+    <style>
+        body { margin: 0; padding: 16px; background: #111; color: #ddd; font-family: system-ui, sans-serif; }
+        h1 { font-size: 1.2em; margin: 0 0 6px; }
+        p { color: #999; font-size: 0.9em; margin: 4px 0; }
+        #status { color: #ddd; font-size: 1.1em; font-weight: 600; margin: 10px 0; }
+        img { display: block; max-width: 100%; height: auto; margin: 10px 0; }
+        .green { color: #3c3; } .yellow { color: #fc3; } .red { color: #f66; }
+        a { color: #ddd; }
+    </style>
+</head>
+<body>
+    <h1>Kite preview</h1>
+    <p>Home network only. Updates about once a second.
+        <span class="green">Green box</span>: kite (a strong dot seen in two checks in a row).
+        <span class="yellow">Yellow box</span>: seen once so far.
+        <span class="red">Red line</span>: search area.</p>
+    <div id="status">Loading…</div>
+    <img id="view" src="/preview.jpg?t=0" alt="Camera view with detected kites">
+    <p>Missed a kite, or a box on something that isn't one? Label it on the
+        <a id="labels" href="#">labelling page</a>; that's what trains the model.</p>
+    <script>
+        document.getElementById('labels').href = 'http://' + location.hostname + ':5001/';
+        var img = document.getElementById('view');
+        var status = document.getElementById('status');
+        var checkMs = {{ check_s }} * 1000;
+        function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
+        function refresh() {
+            if (document.hidden) return;
+            var next = new Image();
+            next.onload = function () { img.src = next.src; };
+            next.src = '/preview.jpg?t=' + Date.now();
+            fetch('/preview.json', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (s) {
+                if (s.checked_s_ago === null || s.checked_s_ago > 10) {
+                    status.textContent = 'Detector not running (camera off, or just restarted).';
+                } else if (!s.ready) {
+                    status.textContent = 'Warming up: needs about 30 seconds after a restart.';
+                } else if (s.kites.length) {
+                    status.textContent = plural(s.kites.length, 'kite') + ' now' +
+                        (s.maybe.length ? ', ' + s.maybe.length + ' maybe' : '');
+                } else {
+                    status.textContent = 'No kites right now' + (s.maybe.length ? ' (' + s.maybe.length + ' maybe)' : '');
+                }
+            }).catch(function () { status.textContent = 'Camera server not answering.'; });
+        }
+        refresh();
+        setInterval(refresh, checkMs);
+    </script>
+</body>
+</html>

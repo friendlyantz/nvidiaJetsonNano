@@ -5,8 +5,10 @@ On the fisheye lens a kite is only a few pixels wide, so this doesn't try to
 recognise kites. It finds everything that might be one; the labelling page and
 later a small trained model decide which ones are.
 """
+import collections
 import datetime
 import json
+import os
 
 import cv2
 import numpy as np
@@ -38,6 +40,7 @@ class Water:
             cfg = json.load(f)
         self.valid_from = datetime.datetime.strptime(cfg["valid_from"], "%Y-%m-%d %H:%M:%S")
         poly = np.array(cfg["polygon"], np.int32)
+        self.polygon = poly
         x, y, w, h = cv2.boundingRect(poly)
         # Pad the region so the median near the edges still sees real pixels.
         self.x0, self.y0 = max(0, x - MEDIAN_K), max(0, y - MEDIAN_K)
@@ -76,6 +79,11 @@ def standout(region):
     return np.maximum(colour / COLOUR_T, -d[..., 0] / DARK_T)
 
 
+def was_there(standout_map):
+    """Where something stood out, widened a little for camera shake."""
+    return cv2.dilate((standout_map >= 1).astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+
+
 def find(frame, prev, water):
     """Candidates in frame (BGR, full sensor) that weren't in prev, best first.
 
@@ -83,14 +91,18 @@ def find(frame, prev, water):
     Call it on consecutive frames with the same Water, which keeps the
     history for busy.
     """
-    now = standout(water.region(frame))
+    found = candidates(standout(water.region(frame)), was_there(standout(water.region(prev))), water)
+    water.mark_busy(found)
+    return found
+
+
+def candidates(now, before, water):
+    """Blobs that stand out in now (a standout map of water.region) where
+    nothing stood out before (a was_there mask from an earlier frame), so
+    buoys, moored boats and bits of shore drop out. Best first."""
     hits = ((now >= 1) & water.inside).astype(np.uint8)
     # Join the parts of one kite (e.g. yellow and black panels) into one blob.
     hits = cv2.morphologyEx(hits, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
-    # Anything that stood out at about the same spot a minute ago is a buoy,
-    # moored boat or bit of shore. The margin covers small camera shake.
-    before = cv2.dilate((standout(water.region(prev)) >= 1).astype(np.uint8),
-                        np.ones((9, 9), np.uint8)) > 0
 
     n, labels, stats, _ = cv2.connectedComponentsWithStats(hits)
     found = []
@@ -104,9 +116,78 @@ def find(frame, prev, water):
         found.append({"x": x + water.x0, "y": y + water.y0, "w": w, "h": h, "area": area,
                       "score": round(float(now[y:y + h, x:x + w][blob].max()), 2)})
     found.sort(key=lambda c: -c["score"])
-    found = found[:MAX_PER_FRAME]
-    water.mark_busy(found)
-    return found
+    return found[:MAX_PER_FRAME]
+
+
+class LiveDetector:
+    """Kites in the live picture, checked about once a second.
+
+    Until the trained model exists, a kite is a strong candidate (score at
+    least min_score; 5 of the first 8 labelled kites, 2% of non-kites) that
+    turns up near the same place in two checks in a row. Each frame is
+    compared with one from about compare_s earlier, so anything sitting still
+    drops out, while a kite riding along has moved well clear by then.
+    """
+
+    def __init__(self, water_path, min_score=6.0, compare_s=30, match_px=40):
+        self.water_path = water_path
+        self.min_score, self.compare_s, self.match_px = min_score, compare_s, match_px
+        self.water, self.water_mtime = None, None
+        self.history = collections.deque()   # (time, was_there mask)
+        self.tracks = []
+
+    def update(self, frame, now):
+        """Check one full-sensor BGR frame taken at time now (seconds).
+        Returns False while still collecting the first compare_s seconds."""
+        mtime = os.path.getmtime(self.water_path)
+        if mtime != self.water_mtime:
+            # New water area (camera moved): start over.
+            self.water, self.water_mtime = Water(self.water_path), mtime
+            self.history.clear()
+            self.tracks = []
+
+        current = standout(self.water.region(frame))
+        # Keep the newest mask that is at least compare_s old, plus newer ones.
+        while len(self.history) >= 2 and self.history[1][0] <= now - self.compare_s:
+            self.history.popleft()
+        before = self.history[0][1] if self.history and self.history[0][0] <= now - self.compare_s else None
+        self.history.append((now, was_there(current)))
+        if before is None:
+            return False
+
+        strong = [c for c in candidates(current, before, self.water) if c["score"] >= self.min_score]
+        self._track(strong)
+        return True
+
+    def _track(self, found):
+        for t in self.tracks:
+            t["seen"] = False
+        for c in found:
+            cx, cy = c["x"] + c["w"] / 2.0, c["y"] + c["h"] / 2.0
+            near = [t for t in self.tracks if not t["seen"]
+                    and abs(t["cx"] - cx) <= self.match_px and abs(t["cy"] - cy) <= self.match_px]
+            if near:
+                t = min(near, key=lambda t: (t["cx"] - cx) ** 2 + (t["cy"] - cy) ** 2)
+            else:
+                t = {"hits": 0}
+                self.tracks.append(t)
+            t.update(c, cx=cx, cy=cy, hits=t["hits"] + 1, misses=0, seen=True)
+        for t in self.tracks:
+            if not t["seen"]:
+                t["misses"] += 1
+        self.tracks = [t for t in self.tracks if t["misses"] <= 2]
+
+    def kites(self):
+        """Confirmed kites: seen at least twice, and in the last two checks."""
+        return [self._box(t) for t in self.tracks if t["hits"] >= 2 and t["misses"] <= 1]
+
+    def maybe(self):
+        """Strong candidates seen once so far, for the preview."""
+        return [self._box(t) for t in self.tracks if t["hits"] == 1 and t["misses"] == 0]
+
+    @staticmethod
+    def _box(t):
+        return {"x": t["x"], "y": t["y"], "w": t["w"], "h": t["h"], "score": t["score"]}
 
 
 def crop(frame, cx, cy, size=CROP):

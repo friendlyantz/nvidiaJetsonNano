@@ -8,8 +8,15 @@ import datetime
 import signal
 import sys
 import threading
+import traceback
 import pdb
-from flask import Response, Flask, redirect, render_template, request, send_from_directory
+import numpy as np
+from flask import Response, Flask, abort, jsonify, redirect, render_template, request, send_from_directory
+
+# The kite finder lives in ../kitecam, shared with the labelling service.
+KITECAM_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "kitecam")
+sys.path.insert(0, KITECAM_DIR)
+import finder
 
 # Latest frame as JPEG bytes, encoded once and shared by every viewer.
 # frame_id goes up on each new camera frame, so each viewer is sent a frame
@@ -48,10 +55,19 @@ CROP_W = slice(520, 1750)
 SAMPLES_DIR = os.environ.get("KITECAM_SAMPLES_DIR", "/srv/kitecam/samples")
 SAMPLE_INTERVAL_S = 60
 
+# Live kite detection on the raw frame, about once a second. Only the
+# LAN-only /preview page shows it until it's reliable enough for the public.
+LIVE_CHECK_S = 1.0
+WATER_PATH = os.path.join(KITECAM_DIR, "water.json")
+latest_raw = None    # newest full-sensor frame, read by the detector
+latest_view = None   # newest public view (cropped, with text), before JPEG
+live_state = {"ready": False, "checked": 0.0, "kites": [], "maybe": [], "area": None}
+
 # Create the Flask object for the application
 app = Flask(__name__)
 
 def captureFrames():
+    global latest_raw, latest_view
     # Video capturing from OpenCV
     video_capture = cv2.VideoCapture(GSTREAMER_PIPELINE, cv2.CAP_GSTREAMER)
 
@@ -62,6 +78,7 @@ def captureFrames():
         return_key, raw = video_capture.read()
         if not return_key:
             break
+        latest_raw = raw
 
         if time.time() - last_sample >= SAMPLE_INTERVAL_S:
             save_sample(raw)
@@ -69,6 +86,7 @@ def captureFrames():
 
         frame = crop(raw)
         watermark(frame)
+        latest_view = frame
         save_to_disk(frame)
         publish_frame(frame)
 
@@ -79,6 +97,35 @@ def captureFrames():
     video_capture.release()
     print("camera released", flush=True)
 
+
+def detectKites():
+    global live_state
+    detector = finder.LiveDetector(WATER_PATH)
+    while not stop_requested.wait(LIVE_CHECK_S):
+        raw = latest_raw
+        if raw is None:
+            continue
+        try:
+            ready = detector.update(raw, time.time())
+            live_state = {"ready": ready, "checked": time.time(), "kites": detector.kites(),
+                          "maybe": detector.maybe(), "area": detector.water.polygon}
+        except Exception:
+            traceback.print_exc()
+            stop_requested.wait(60)  # retry, without flooding the log
+
+def draw_live(view, state):
+    # Detector results are in full-sensor pixels; the view starts at the crop.
+    ox, oy = CROP_W.start, CROP_H.start
+    if state["area"] is not None:
+        cv2.polylines(view, [(state["area"] - [ox, oy]).astype(np.int32)], True, (60, 60, 255), 1)
+    pad = 10
+    for k in state["maybe"]:
+        x, y = int(k["x"]) - ox, int(k["y"]) - oy
+        cv2.rectangle(view, (x - pad, y - pad), (x + k["w"] + pad, y + k["h"] + pad), (0, 215, 255), 1)
+    for k in state["kites"]:
+        x, y = int(k["x"]) - ox, int(k["y"]) - oy
+        cv2.rectangle(view, (x - pad, y - pad), (x + k["w"] + pad, y + k["h"] + pad), (0, 255, 0), 2)
+        cv2.putText(view, "kite", (x - pad, y - pad - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
 
 def crop(frame):
     # Copy so the text drawn on the public view never touches the raw frame.
@@ -170,18 +217,21 @@ def from_lan():
     except ValueError:
         return False
 
+def send_to_live():
+    response = redirect("/live")
+    # Keep the Location relative. Werkzeug 2.0 makes it absolute from the
+    # request, which says http:// behind the tunnel and costs visitors an
+    # extra redirect to https.
+    response.autocorrect_location_header = False
+    return response
+
 # LAN only. Every viewer gets their own copy of every frame (1-2 Mbit/s),
 # which Cloudflare can't cache, so outside viewers would use up the home
 # upload. Visitors from outside go to the cached /live page instead.
 @app.route("/stream")
 def streamFrames():
     if not from_lan():
-        response = redirect("/live")
-        # Keep the Location relative. Werkzeug 2.0 makes it absolute from
-        # the request, which says http:// behind the tunnel and costs
-        # visitors an extra redirect to https.
-        response.autocorrect_location_header = False
-        return response
+        return send_to_live()
     return Response(encodeFrame(), mimetype = "multipart/x-mixed-replace; boundary=frame")
 
 # Latest frame as a cacheable JPEG. Cloudflare keeps a copy for
@@ -209,6 +259,36 @@ def live():
     bucket = int(time.time() // SNAPSHOT_MAX_AGE_S)
     return render_template("live.html", interval_s=SNAPSHOT_MAX_AGE_S, bucket=bucket)
 
+# LAN only while kite detection is being tuned: the public view with boxes
+# around detected kites, about once a second.
+@app.route("/preview")
+def preview():
+    if not from_lan():
+        return send_to_live()
+    return render_template("preview.html", check_s=LIVE_CHECK_S)
+
+@app.route("/preview.jpg")
+def preview_image():
+    if not from_lan():
+        abort(403)
+    view, state = latest_view, live_state
+    if view is None:
+        abort(503)
+    view = view.copy()
+    draw_live(view, state)
+    ok, jpeg = cv2.imencode(".jpg", view, [cv2.IMWRITE_JPEG_QUALITY, 90])
+    return Response(jpeg.tobytes(), mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
+
+@app.route("/preview.json")
+def preview_status():
+    if not from_lan():
+        abort(403)
+    state = live_state
+    response = jsonify(ready=state["ready"], kites=state["kites"], maybe=state["maybe"],
+        checked_s_ago=round(time.time() - state["checked"], 1) if state["checked"] else None)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
 PICTURE_DIRECTORY = '/home/anton/Desktop'
 
 @app.route('/test')
@@ -228,6 +308,10 @@ if __name__ == '__main__':
 
     # Start the thread
     process_thread.start()
+
+    # Kite detection reads the newest frame on its own schedule, so a slow
+    # check never holds up the camera or the public view.
+    threading.Thread(target=detectKites, daemon=True).start()
 
     # systemctl stop (also the 21:00 cron) sends SIGTERM. Let the capture
     # thread release the camera first: if the process dies holding it,
