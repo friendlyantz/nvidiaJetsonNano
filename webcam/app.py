@@ -77,12 +77,15 @@ live_state = {"ready": False, "checked": 0.0, "kites": [], "maybe": [], "area": 
 
 # A short looping GIF of each kite seen in at least CLIP_MIN_HITS checks, cut
 # from the public view. The newest few show on the public page; each file
-# never changes, so Cloudflare caches it for good.
+# never changes, so Cloudflare caches it for good. Clips are short-term: each
+# is deleted after CLIP_KEEP_S (and never more than CLIP_KEEP are kept).
 CLIPS_DIR = os.environ.get("KITECAM_CLIPS_DIR", "/srv/kitecam/data/clips")
 CLIP_MIN_HITS = 4
 CLIP_MAX_FRAMES = 10
 CLIP_COLOURS = 64
+CLIP_KEEP_S = 24 * 3600
 CLIP_KEEP = 300
+CLIP_PRUNE_EVERY_S = 600
 RECENT_SHOWN = 3
 clips_lock = threading.Lock()
 
@@ -133,7 +136,11 @@ def detectKites():
     global live_state
     detector = finder.LiveDetector(WATER_PATH)
     views = collections.deque(maxlen=40)  # (time, public view) for clips
+    pruned = 0
     while not stop_requested.wait(LIVE_CHECK_S):
+        if time.time() - pruned >= CLIP_PRUNE_EVERY_S:
+            pruned = time.time()
+            prune_clips(pruned)
         raw, view = latest_raw, latest_view
         if raw is None or time.time() - camera_started < LIVE_SETTLE_S:
             continue
@@ -158,6 +165,30 @@ def load_clips():
         return []
 
 recent_clips = load_clips()  # newest first
+
+def prune_clips(now):
+    """Delete clips older than CLIP_KEEP_S or beyond the newest CLIP_KEEP,
+    and save the index of the rest."""
+    global recent_clips
+    with clips_lock:
+        keep = [c for c in recent_clips if c["at"] >= now - CLIP_KEEP_S][:CLIP_KEEP]
+        kept_files = {c["file"] for c in keep}
+        for old in recent_clips:
+            if old["file"] in kept_files:
+                continue
+            path = os.path.join(CLIPS_DIR, old["file"])
+            for remove in (os.remove, lambda p: os.rmdir(os.path.dirname(p))):
+                try:
+                    remove(path)  # the folder goes only once it's empty
+                except OSError:
+                    pass
+        recent_clips = keep
+        if not os.path.isdir(CLIPS_DIR):
+            return
+        tmp = os.path.join(CLIPS_DIR, "index.json.tmp")
+        with open(tmp, "w") as f:
+            json.dump(recent_clips, f)
+        os.replace(tmp, os.path.join(CLIPS_DIR, "index.json"))
 
 def save_clip(track, views):
     """A looping GIF of one kite's track, cut from the public view."""
@@ -197,16 +228,7 @@ def save_clip(track, views):
     entry = {"file": name, "at": round(path[0][0]), "seconds": round(path[-1][0] - path[0][0])}
     with clips_lock:
         recent_clips = [entry] + recent_clips
-        for old in recent_clips[CLIP_KEEP:]:
-            try:
-                os.remove(os.path.join(CLIPS_DIR, old["file"]))
-            except OSError:
-                pass
-        recent_clips = recent_clips[:CLIP_KEEP]
-        tmp = os.path.join(CLIPS_DIR, "index.json.tmp")
-        with open(tmp, "w") as f:
-            json.dump(recent_clips, f)
-        os.replace(tmp, os.path.join(CLIPS_DIR, "index.json"))
+    prune_clips(time.time())
     print("kite clip %s (%d frames, %d KB)" % (name, len(images), os.path.getsize(full) // 1024), flush=True)
 
 # Detector results are in full-sensor pixels; the view starts at the crop.
@@ -398,7 +420,7 @@ def preview_status():
 # but tiny, and the page asks only every 30 s.
 @app.route("/kites/recent.json")
 def recent_kites():
-    clips = recent_clips[:RECENT_SHOWN]
+    clips = [c for c in recent_clips if c["at"] >= time.time() - CLIP_KEEP_S][:RECENT_SHOWN]
     response = jsonify(clips=[{"url": "/kites/" + c["file"], "at": c["at"], "seconds": c["seconds"]}
                               for c in clips])
     response.headers["Cache-Control"] = "public, max-age=15"
