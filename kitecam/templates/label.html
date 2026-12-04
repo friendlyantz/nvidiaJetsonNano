@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Kite labelling</title>
+    <style>
+        :root { --bg: #111; --panel: #1c1c1c; --text: #ddd; --muted: #888;
+                --kite: #2fbf71; --unsure: #e0a526; }
+        body { margin: 0; padding: 16px; background: var(--bg); color: var(--text);
+               font-family: system-ui, sans-serif; }
+        h1 { font-size: 1.2em; margin: 0 0 8px; }
+        .stats, .help { color: var(--muted); font-size: 0.9em; margin: 4px 0; }
+        .stats b { color: var(--text); }
+        .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+                gap: 10px; margin: 14px 0; }
+        .tile { position: relative; background: var(--panel); border: 3px solid transparent;
+                border-radius: 8px; padding: 4px; cursor: pointer; user-select: none; }
+        .tile img.now { display: block; width: 100%; aspect-ratio: 1; image-rendering: pixelated; }
+        .tile img.prev { position: absolute; right: 6px; bottom: 30px; width: 30%;
+                         image-rendering: pixelated; border: 1px solid #000; opacity: 0.9; }
+        .tile .meta { display: flex; justify-content: space-between; font-size: 0.8em;
+                      color: var(--muted); padding: 4px 2px 0; }
+        .tile .meta a { color: var(--muted); }
+        .tile.kite { border-color: var(--kite); }
+        .tile.unsure { border-color: var(--unsure); }
+        .tile .tag { position: absolute; left: 8px; top: 8px; font-size: 0.75em; font-weight: 700;
+                     padding: 1px 6px; border-radius: 4px; color: #000; display: none; }
+        .tile.kite .tag { display: block; background: var(--kite); }
+        .tile.unsure .tag { display: block; background: var(--unsure); }
+        .bar { position: sticky; bottom: 0; background: var(--bg); padding: 10px 0;
+               display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+        button.save { font-size: 1.05em; font-weight: 600; padding: 0.6em 1.2em; border: 0;
+                      border-radius: 8px; background: var(--kite); color: #000; cursor: pointer; }
+        button.day { font-size: 0.85em; padding: 0.35em 0.7em; border-radius: 6px; cursor: pointer;
+                     background: var(--panel); color: var(--text); border: 1px solid #444; }
+        .days { margin-top: 18px; }
+    </style>
+</head>
+<body>
+    <h1>Kite labelling</h1>
+    <p class="stats">
+        Kites <b>{{ kites }}</b> · not kites <b>{{ not_kites }}</b> · unsure <b>{{ unsure }}</b>
+        · to label <b>{{ unlabelled }}</b>
+        · frames checked <b>{{ frames[0] }}</b>{% if frames[1] %}, latest {{ frames[1][11:16] }}{% endif %}
+    </p>
+    <p class="help">
+        Tap the kites (green). Tap again for unsure (amber), a third time to clear.
+        Save marks everything else on the page as not a kite.
+        The small inset is the same spot a minute earlier. "where" shows a wider view.
+    </p>
+
+    {% if todo %}
+    <div class="grid">
+        {% for c in todo %}
+        <div class="tile" data-id="{{ c['id'] }}">
+            <span class="tag"></span>
+            <img class="now" src="/crop/{{ c['id'] }}.png" alt="candidate {{ c['id'] }}">
+            <img class="prev" src="/crop/{{ c['id'] }}.png?prev=1" alt="a minute earlier">
+            <div class="meta">
+                <span>{{ c['taken'][5:16] }}{% if c['busy'] %} · busy{% endif %}</span>
+                <a href="/context/{{ c['id'] }}.jpg" target="_blank" rel="noopener">where</a>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+    <div class="bar">
+        <button class="save" id="save">Save page</button>
+        <span class="stats" id="summary"></span>
+    </div>
+    {% else %}
+    <p>Nothing to label right now. New candidates appear about a minute after each frame.</p>
+    {% endif %}
+
+    {% if days %}
+    <div class="days">
+        <p class="help">Sure nobody was kiting on a day? Mark all of that day's remaining candidates as not kites:</p>
+        {% for d in days %}
+        <button class="day" data-day="{{ d['day'] }}">{{ d['day'] }}: {{ d['n'] }} → not kites</button>
+        {% endfor %}
+    </div>
+    {% endif %}
+
+    <script>
+        var STATES = ['', 'kite', 'unsure'];
+        var tiles = Array.prototype.slice.call(document.querySelectorAll('.tile'));
+        function summary() {
+            var k = document.querySelectorAll('.tile.kite').length;
+            var u = document.querySelectorAll('.tile.unsure').length;
+            var s = document.getElementById('summary');
+            if (s) s.textContent = k + ' kite, ' + u + ' unsure, ' + (tiles.length - k - u) + ' not kite';
+        }
+        tiles.forEach(function (t) {
+            t.addEventListener('click', function (e) {
+                if (e.target.tagName === 'A') return;
+                var i = STATES.indexOf(t.dataset.state || '');
+                var next = STATES[(i + 1) % STATES.length];
+                t.classList.remove('kite', 'unsure');
+                if (next) t.classList.add(next);
+                t.dataset.state = next;
+                t.querySelector('.tag').textContent = next;
+                summary();
+            });
+        });
+        function post(url, body) {
+            return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify(body) }).then(function (r) {
+                if (!r.ok) throw new Error(r.status);
+                return r.json();
+            });
+        }
+        var save = document.getElementById('save');
+        if (save) save.addEventListener('click', function () {
+            var body = { kite: [], unsure: [], not: [] };
+            tiles.forEach(function (t) {
+                var s = t.dataset.state || '';
+                (s === 'kite' ? body.kite : s === 'unsure' ? body.unsure : body.not).push(+t.dataset.id);
+            });
+            save.disabled = true;
+            post('/label', body).then(function () { location.reload(); })
+                .catch(function (e) { save.disabled = false; alert('Not saved: ' + e.message); });
+        });
+        document.querySelectorAll('button.day').forEach(function (b) {
+            b.addEventListener('click', function () {
+                if (!confirm('Mark all unlabelled candidates from ' + b.dataset.day + ' as not kites?')) return;
+                post('/no-kites', { day: b.dataset.day }).then(function () { location.reload(); })
+                    .catch(function (e) { alert('Not saved: ' + e.message); });
+            });
+        });
+        summary();
+    </script>
+</body>
+</html>

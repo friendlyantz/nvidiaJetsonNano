@@ -1,0 +1,116 @@
+"""Find kite candidates: small coloured or dark dots on the water that weren't
+there a minute earlier.
+
+On the fisheye lens a kite is only a few pixels wide, so this doesn't try to
+recognise kites. It finds everything that might be one; the labelling page and
+later a small trained model decide which ones are.
+"""
+import datetime
+import json
+
+import cv2
+import numpy as np
+
+FRAME_W, FRAME_H = 3264, 2464
+
+# Window for the local water colour. Kites are much smaller, so the median
+# shows the water around them, not the kite.
+MEDIAN_K = 21
+# How far a pixel must stand out from the water around it. Colour counts in
+# any direction; brightness only when darker, because whitecaps, glints and
+# white sails are brighter than the water and kites are colourful or dark.
+COLOUR_T = 12
+DARK_T = 22
+# A kite is at least 2x2 pixels; hairlines are masts and palm-frond edges.
+MIN_AREA, MIN_SIDE, MAX_AREA, MAX_SIDE = 4, 2, 600, 50
+MAX_PER_FRAME = 30
+CROP = 64
+# Spots that keep turning up in the same place (swaying palms, the pier,
+# marina masts) are marked busy. Kites move on, so they rarely trip this.
+BUSY_CELL = 24
+BUSY_DECAY = 0.95
+BUSY_LEVEL = 3.0
+
+
+class Water:
+    def __init__(self, path):
+        with open(path) as f:
+            cfg = json.load(f)
+        self.valid_from = datetime.datetime.strptime(cfg["valid_from"], "%Y-%m-%d %H:%M:%S")
+        poly = np.array(cfg["polygon"], np.int32)
+        x, y, w, h = cv2.boundingRect(poly)
+        # Pad the region so the median near the edges still sees real pixels.
+        self.x0, self.y0 = max(0, x - MEDIAN_K), max(0, y - MEDIAN_K)
+        self.x1, self.y1 = min(FRAME_W, x + w + MEDIAN_K), min(FRAME_H, y + h + MEDIAN_K)
+        mask = np.zeros((self.y1 - self.y0, self.x1 - self.x0), np.uint8)
+        cv2.fillPoly(mask, [poly - [self.x0, self.y0]], 255)
+        # Stay a few pixels off the shoreline.
+        self.inside = cv2.erode(mask, np.ones((5, 5), np.uint8)) > 0
+        # Recent candidates per cell, fading each frame. Starts empty after a
+        # restart, so the first few minutes mark nothing as busy.
+        self.heat = np.zeros((mask.shape[0] // BUSY_CELL + 1, mask.shape[1] // BUSY_CELL + 1),
+                             np.float32)
+
+    def region(self, frame):
+        return frame[self.y0:self.y1, self.x0:self.x1]
+
+    def mark_busy(self, found):
+        """Set c["busy"] on candidates in spots that keep coming up, then
+        count this frame's candidates into the history."""
+        cells = {((c["y"] - self.y0 + c["h"] // 2) // BUSY_CELL,
+                  (c["x"] - self.x0 + c["w"] // 2) // BUSY_CELL) for c in found}
+        for c in found:
+            r = (c["y"] - self.y0 + c["h"] // 2) // BUSY_CELL
+            k = (c["x"] - self.x0 + c["w"] // 2) // BUSY_CELL
+            c["busy"] = bool(self.heat[max(r - 1, 0):r + 2, max(k - 1, 0):k + 2].max() >= BUSY_LEVEL)
+        self.heat *= BUSY_DECAY
+        for r, k in cells:
+            self.heat[r, k] += 1
+
+
+def standout(region):
+    """Per pixel, how much it stands out from the nearby water; >= 1 is a hit."""
+    lab = cv2.cvtColor(region, cv2.COLOR_BGR2LAB)
+    d = lab.astype(np.float32) - cv2.medianBlur(lab, MEDIAN_K).astype(np.float32)
+    colour = np.sqrt(d[..., 1] ** 2 + d[..., 2] ** 2)
+    return np.maximum(colour / COLOUR_T, -d[..., 0] / DARK_T)
+
+
+def find(frame, prev, water):
+    """Candidates in frame (BGR, full sensor) that weren't in prev, best first.
+
+    Each is a dict with x, y, w, h (full-frame pixels), area, score and busy.
+    Call it on consecutive frames with the same Water, which keeps the
+    history for busy.
+    """
+    now = standout(water.region(frame))
+    hits = ((now >= 1) & water.inside).astype(np.uint8)
+    # Join the parts of one kite (e.g. yellow and black panels) into one blob.
+    hits = cv2.morphologyEx(hits, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    # Anything that stood out at about the same spot a minute ago is a buoy,
+    # moored boat or bit of shore. The margin covers small camera shake.
+    before = cv2.dilate((standout(water.region(prev)) >= 1).astype(np.uint8),
+                        np.ones((9, 9), np.uint8)) > 0
+
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(hits)
+    found = []
+    for i in range(1, n):
+        x, y, w, h, area = (int(v) for v in stats[i])
+        if not (MIN_AREA <= area <= MAX_AREA and MIN_SIDE <= min(w, h) and max(w, h) <= MAX_SIDE):
+            continue
+        blob = labels[y:y + h, x:x + w] == i
+        if before[y:y + h, x:x + w][blob].mean() > 0.5:
+            continue
+        found.append({"x": x + water.x0, "y": y + water.y0, "w": w, "h": h, "area": area,
+                      "score": round(float(now[y:y + h, x:x + w][blob].max()), 2)})
+    found.sort(key=lambda c: -c["score"])
+    found = found[:MAX_PER_FRAME]
+    water.mark_busy(found)
+    return found
+
+
+def crop(frame, cx, cy, size=CROP):
+    """size x size pixels centred on (cx, cy), kept inside the frame."""
+    x0 = min(max(cx - size // 2, 0), frame.shape[1] - size)
+    y0 = min(max(cy - size // 2, 0), frame.shape[0] - size)
+    return frame[y0:y0 + size, x0:x0 + size]

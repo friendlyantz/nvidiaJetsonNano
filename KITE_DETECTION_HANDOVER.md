@@ -64,6 +64,16 @@ Filter inference to `classes=[33]` first (optionally `[0, 33, 37]`) to cut post-
 - **Jetson quirks.** Remote login shell is zsh; git 2.17; no GitHub SSH key, so it pulls over HTTPS (public repo). Deploy today = push from the laptop, then fast-forward the checkout on the Jetson and restart the service.
 - **Measured (full-sensor capture, 2026-12-04):** ~2 fps at 3264×2464, `app.py` ~22% of one CPU core and ~230 MB RSS; system 2.1 GB used of 3.9 GB; CPU/GPU ~21 °C (cool December morning; re-check under detector load and summer sun).
 
+### 4.2 Kites are a few pixels: learn from our own frames (2026-12-04)
+
+A real kitesurf kite measured **~6×9 px** in the full fisheye frame. COCO-style detectors (YOLO/SSD "kite") need roughly 20+ px and a visible shape, so §3 ("no training needed") doesn't hold for this lens. A JetPack upgrade doesn't help with that. Kites only appear against the water, below the horizon, moving across it. The camera is now indoors behind a window, so its view may shift a little.
+
+The plan instead, all on the current JetPack 4.4.1 with no Docker:
+
+1. **Candidate finder** (`kitecam/finder.py`): inside the water area (`kitecam/water.json`, redraw after moving the camera), flag pixels whose colour, or darkness, stands out from the local water median. Then drop anything that was already there in the previous sample a minute earlier (buoys, moored boats, shore), and mark spots that keep recurring as *busy* (swaying palms, marina masts). It catches the 6×9 px test kite; a quiet scene gives ~3 candidates/min.
+2. **Labelling page** (`kitecam/labeler.py`, service `kitecam-labeler`, port 5001, LAN only): runs the finder on each new sample and keeps 64×64 crops (now and a minute earlier) in `/srv/kitecam/data/`, with labels in SQLite. Tap the kites, save, and the rest of the page counts as not kites. There's also a "nobody kiting that day" bulk button.
+3. **Next:** once there are a few hundred kite labels, train a small crop classifier (laptop or Colab), run it on the Jetson with OpenCV, and show a kite count on `/live`. A zoom lens (§4.1) is still the biggest single improvement, and the same labelling setup carries over to it.
+
 ## 5. Target architecture
 
 Keep the detector **separate from the web server** so slow inference never blocks page loads.

@@ -1,0 +1,15 @@
+[Unit]
+Description=Kite candidate finder and labelling page (home network only, port 5001)
+After=network.target
+
+[Service]
+User=anton
+WorkingDirectory=/home/anton/code/friendlyantz/nvidiaJetsonNano/kitecam
+ExecStart=/usr/bin/python3 labeler.py
+Restart=always
+RestartSec=5
+# Below the camera server, so the public view never waits on it.
+Nice=10
+
+[Install]
+WantedBy=multi-user.target
