@@ -174,9 +174,14 @@ def watermark(frame):
     frame=cv2.putText(frame, datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), (30,50),fnt,1.5,(112,0,255),2)
     frame=cv2.putText(frame, "powered by friendlyantz", (30, 100),fnt,1.0,(112,0,55),1)
 
-    # rectangual-circle frames,corner,corner/radius, BGR, thickness(-1 for fill shape)
-    frame=cv2.rectangle(frame,(30, len(frame) - 10),(850,len(frame) - 50),(175,175,175),-1)
-    frame=cv2.putText(frame, "buy CEO a beer --> PayID: friendlyantz@up.me", (30, len(frame) - 20),fnt,1.0,(255,127,0),2)
+    # PayID bar in the bottom-right corner, over the buildings: on the left
+    # the water reaches the bottom of the view.
+    text = "buy CEO a beer --> PayID: friendlyantz@up.me"
+    (text_w, _), _ = cv2.getTextSize(text, fnt, 1.0, 2)
+    h, w = frame.shape[:2]
+    x = w - 20 - text_w
+    frame=cv2.rectangle(frame,(x - 10, h - 10),(w - 10, h - 50),(175,175,175),-1)
+    frame=cv2.putText(frame, text, (x, h - 20),fnt,1.0,(255,127,0),2)
 
 def blur(frame):
     # BLUR
