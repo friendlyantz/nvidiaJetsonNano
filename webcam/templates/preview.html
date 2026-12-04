@@ -22,6 +22,7 @@
         <span class="yellow">Yellow box</span>: seen once so far.
         <span class="red">Red line</span>: search area.</p>
     <div id="status">Loading…</div>
+    <p id="wind"></p>
     <img id="view" src="/preview.jpg?t=0" alt="Camera view with detected kites">
     <p>Missed a kite, or a box on something that isn't one? Label it on the
         <a id="labels" href="#">labelling page</a>; that's what trains the model.</p>
@@ -37,6 +38,15 @@
             next.onload = function () { img.src = next.src; };
             next.src = '/preview.jpg?t=' + Date.now();
             fetch('/preview.json', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (s) {
+                var w = s.wind, windText = 'Wind: no station reading yet.';
+                if (w && w.speed_kt !== null) {
+                    var mins = Math.round((Date.now() - new Date(w.observed.replace(' ', 'T')).getTime()) / 60000);
+                    windText = 'Wind at the station: ' + (w.dir || '') + ' ' + w.speed_kt + ' kt' +
+                        (w.gust_kt !== null ? ', gusts ' + w.gust_kt + ' kt' : '') +
+                        ' (' + w.observed.slice(11, 16) + (mins > 40 ? ', ' + mins + ' min old' : '') +
+                        '; source: Bureau of Meteorology)';
+                }
+                document.getElementById('wind').textContent = windText;
                 if (s.checked_s_ago === null) {
                     status.textContent = 'Warming up: about a minute and a half after a restart.';
                 } else if (s.checked_s_ago > 10) {

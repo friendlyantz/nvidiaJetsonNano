@@ -18,6 +18,8 @@ import sqlite3
 import threading
 import time
 import traceback
+import urllib.request
+import xml.etree.ElementTree as ET
 from contextlib import closing
 
 import cv2
@@ -40,6 +42,26 @@ PAGE_SIZE = 48
 
 # RIDER: a person in the water, usually the dark spot below-left of a kite.
 NOT_KITE, KITE, UNSURE, RIDER = 0, 1, 2, 3
+
+# Wind from a nearby official station, for the spot-conditions work. The
+# station is set in a config file on the Jetson, not in git, because it names
+# the spot: {"wind": {"feed": <BOM state observations XML>, "wmo_id": "...",
+# "name": "..."}}. BOM's anonymous FTP feed is the route it offers for scripts
+# (its per-station web pages refuse them). Observations change every 10 min.
+CONFIG_PATH = os.environ.get("KITECAM_CONFIG", "/srv/kitecam/config.json")
+WIND_DB = os.path.join(DATA_DIR, "wind.db")
+WIND_EVERY_S = 600
+WIND_HOURS = (6, 22)  # local hours; nobody kites in the dark
+WIND_SCHEMA = """
+CREATE TABLE IF NOT EXISTS wind (
+    observed TEXT PRIMARY KEY,  -- the station's local time
+    speed_kt REAL,
+    gust_kt REAL,
+    dir_deg REAL,
+    dir TEXT,
+    fetched TEXT NOT NULL
+);
+"""
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS frames (
@@ -164,6 +186,56 @@ def scan_forever():
         except Exception:
             traceback.print_exc()
         time.sleep(SCAN_EVERY_S)
+
+
+def wind_config():
+    try:
+        with open(CONFIG_PATH) as f:
+            return json.load(f).get("wind")
+    except (OSError, ValueError):
+        return None
+
+
+def fetch_wind(cfg):
+    """The configured station's latest observation, or None."""
+    with closing(urllib.request.urlopen(cfg["feed"], timeout=60)) as r:
+        root = ET.fromstring(r.read())
+    for station in root.iter("station"):
+        if station.get("wmo-id") != str(cfg["wmo_id"]):
+            continue
+        period = station.find("period")
+        values = {el.get("type"): el.text for el in period.iter("element")}
+
+        def number(key):
+            try:
+                return float(values[key])
+            except (KeyError, TypeError, ValueError):
+                return None
+
+        return {"observed": period.get("time-local", "")[:19].replace("T", " "),
+                "speed_kt": number("wind_spd"), "gust_kt": number("wind_gust_spd"),
+                "dir_deg": number("wind_dir_deg"), "dir": values.get("wind_dir")}
+    return None
+
+
+def poll_wind_forever():
+    with closing(sqlite3.connect(WIND_DB, timeout=10)) as conn:
+        conn.executescript(WIND_SCHEMA)
+    while True:
+        cfg = wind_config()
+        if cfg and WIND_HOURS[0] <= datetime.datetime.now().hour < WIND_HOURS[1]:
+            try:
+                obs = fetch_wind(cfg)
+                if obs and obs["observed"]:
+                    with closing(sqlite3.connect(WIND_DB, timeout=10)) as conn:
+                        conn.execute("INSERT OR IGNORE INTO wind (observed, speed_kt, gust_kt, dir_deg, dir,"
+                                     " fetched) VALUES (?, ?, ?, ?, ?, ?)",
+                                     (obs["observed"], obs["speed_kt"], obs["gust_kt"], obs["dir_deg"],
+                                      obs["dir"], now_text()))
+                        conn.commit()
+            except Exception as e:
+                print("wind not fetched: %r" % e, flush=True)
+        time.sleep(WIND_EVERY_S)
 
 
 def from_lan():
@@ -313,4 +385,5 @@ if __name__ == "__main__":
         conn.executescript(SCHEMA)
     scanner_thread = threading.Thread(target=scan_forever, daemon=True)
     scanner_thread.start()
+    threading.Thread(target=poll_wind_forever, daemon=True).start()
     app.run("0.0.0.0", port=PORT)

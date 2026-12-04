@@ -99,6 +99,9 @@ clips_lock = threading.Lock()
 # [time, x, y, w, h, score] in full-sensor pixels; area is the water.json
 # valid_from the coordinates belong to. A few KB per track.
 TRACKS_DB = os.environ.get("KITECAM_TRACKS_DB", "/srv/kitecam/data/tracks.db")
+# Latest wind from the nearby station, saved by the labelling service.
+WIND_DB = os.environ.get("KITECAM_WIND_DB", "/srv/kitecam/data/wind.db")
+wind_cache = {"read": 0.0, "value": None}
 TRACKS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS tracks (
     id INTEGER PRIMARY KEY,
@@ -474,7 +477,7 @@ def preview_status():
     if not from_lan():
         abort(403)
     state = live_state
-    response = jsonify(ready=state["ready"], kites=state["kites"], maybe=state["maybe"],
+    response = jsonify(ready=state["ready"], kites=state["kites"], maybe=state["maybe"], wind=latest_wind(),
         checked_s_ago=round(time.time() - state["checked"], 1) if state["checked"] else None)
     response.headers["Cache-Control"] = "no-store"
     return response
@@ -498,6 +501,20 @@ def kite_clip(day, name):
     # caches may keep it that long and no longer.
     response.headers["Cache-Control"] = "public, max-age=%d, immutable" % CLIP_KEEP_S
     return response
+
+def latest_wind():
+    """Newest station reading, re-read at most once a minute; None if none."""
+    if time.time() - wind_cache["read"] >= 60:
+        wind_cache["read"] = time.time()
+        try:
+            conn = sqlite3.connect("file:%s?mode=ro" % WIND_DB, uri=True, timeout=5)
+            row = conn.execute("SELECT observed, speed_kt, gust_kt, dir_deg, dir FROM wind"
+                               " ORDER BY observed DESC LIMIT 1").fetchone()
+            conn.close()
+            wind_cache["value"] = dict(zip(("observed", "speed_kt", "gust_kt", "dir_deg", "dir"), row)) if row else None
+        except sqlite3.Error:
+            wind_cache["value"] = None
+    return wind_cache["value"]
 
 # LAN only: the latest logged kite tracks, summarised, for working on the
 # spot-conditions rules.
