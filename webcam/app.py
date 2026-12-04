@@ -43,8 +43,6 @@ RECENT_EVERY_S = 30
 # the page in the dashboard; it doesn't cache HTML on its own).
 PAGE_MAX_AGE_S = 30
 
-global last_minute 
-last_minute = datetime.datetime.now().minute
 
 # GStreamer Pipeline to access the Raspberry Pi camera
 # Full sensor (mode 0) at ~2 fps: small, distant kites need every pixel, and
@@ -157,7 +155,6 @@ def captureFrames():
         if PUBLIC_KITE_BOXES and state["kites"] and time.time() - state["checked"] < 5:
             frame = frame.copy()
             draw_kites(frame, state["kites"])
-        save_to_disk(frame)
         publish_frame(frame)
 
         key = cv2.waitKey(30) & 0xff
@@ -357,13 +354,6 @@ def save_sample(raw):
         last_full_sample = time.time()
     cv2.imwrite(os.path.join(day_dir, name), image, [cv2.IMWRITE_JPEG_QUALITY, 90])
 
-def save_to_disk(frame):
-    global last_minute
-    if datetime.datetime.now().minute != last_minute:
-        cv2.imwrite('/home/anton/Desktop/test.jpg', frame)
-        print("saved")
-        last_minute=datetime.datetime.now().minute
-
 def watermark(frame):
     fnt=cv2.FONT_HERSHEY_DUPLEX
     frame=cv2.putText(frame, datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), (30,50),fnt,1.5,(112,0,255),2)
@@ -436,6 +426,22 @@ def from_lan():
         return ipaddress.ip_address(request.remote_addr).is_private
     except ValueError:
         return False
+
+# Visitors from the internet (through the Cloudflare tunnel) can reach only
+# the public page and what it loads. Everything else is home-network only
+# and answers "not found" from outside, including any route added later
+# unless it's listed here. LAN-only pages send outsiders to the live page.
+PUBLIC_PATHS = {"/", "/live", "/latest.jpg", "/kites/recent.js"}
+PUBLIC_CLIP = re.compile(r"^/kites/\d{4}-\d{2}-\d{2}/\d{6}_\d+\.gif$")
+SEND_TO_LIVE = {"/stream", "/preview"}
+
+@app.before_request
+def public_allowlist():
+    if from_lan() or request.path in PUBLIC_PATHS or PUBLIC_CLIP.match(request.path):
+        return None
+    if request.path in SEND_TO_LIVE:
+        return send_to_live()
+    abort(404)
 
 def send_to_live():
     response = redirect("/live")
@@ -616,16 +622,6 @@ def recent_tracks():
     response = jsonify(tracks=out)
     response.headers["Cache-Control"] = "no-store"
     return response
-
-PICTURE_DIRECTORY = '/home/anton/Desktop'
-
-@app.route('/test')
-def test():
-    return render_template('test.html', picture_files=['test.jpg'])
-
-@app.route('/pictures/<filename>')
-def render_picture(filename):
-    return send_from_directory(PICTURE_DIRECTORY , filename)
 
 # check to see if this is the main thread of execution
 if __name__ == '__main__':
