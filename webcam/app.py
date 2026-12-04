@@ -436,8 +436,9 @@ def kite_clip(day, name):
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", day) or not re.match(r"^\d{6}_\d+$", name):
         abort(404)
     response = send_from_directory(os.path.join(CLIPS_DIR, day), name + ".gif")
-    # A clip never changes once written.
-    response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    # A clip never changes once written, and is deleted after CLIP_KEEP_S, so
+    # caches may keep it that long and no longer.
+    response.headers["Cache-Control"] = "public, max-age=%d, immutable" % CLIP_KEEP_S
     return response
 
 PICTURE_DIRECTORY = '/home/anton/Desktop'
