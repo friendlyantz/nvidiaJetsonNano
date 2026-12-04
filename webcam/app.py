@@ -57,9 +57,11 @@ CROP_W = slice(520, 1750)
 SAMPLES_DIR = os.environ.get("KITECAM_SAMPLES_DIR", "/srv/kitecam/samples")
 SAMPLE_INTERVAL_S = 60
 
-# Live kite detection on the raw frame, about once a second. Only the
-# LAN-only /preview page shows it until it's reliable enough for the public.
+# Live kite detection on the raw frame, about once a second. Confirmed kites
+# get a box in the public view (PUBLIC_KITE_BOXES); the LAN-only /preview
+# page also shows the maybes and the search area.
 LIVE_CHECK_S = 1.0
+PUBLIC_KITE_BOXES = True
 # Auto-exposure takes about a minute to settle after the camera starts.
 # Comparing against a washed-out frame from then makes everything look new.
 LIVE_SETTLE_S = 60
@@ -95,6 +97,12 @@ def captureFrames():
         frame = crop(raw)
         watermark(frame)
         latest_view = frame
+        state = live_state
+        # Boxes only while detection is running, so a stalled detector never
+        # leaves a stale box behind. Samples above stay box-free.
+        if PUBLIC_KITE_BOXES and state["kites"] and time.time() - state["checked"] < 5:
+            frame = frame.copy()
+            draw_kites(frame, state["kites"])
         save_to_disk(frame)
         publish_frame(frame)
 
@@ -121,19 +129,23 @@ def detectKites():
             traceback.print_exc()
             stop_requested.wait(60)  # retry, without flooding the log
 
-def draw_live(view, state):
-    # Detector results are in full-sensor pixels; the view starts at the crop.
-    ox, oy = CROP_W.start, CROP_H.start
-    if state["area"] is not None:
-        cv2.polylines(view, [(state["area"] - [ox, oy]).astype(np.int32)], True, (60, 60, 255), 1)
-    pad = 10
-    for k in state["maybe"]:
-        x, y = int(k["x"]) - ox, int(k["y"]) - oy
-        cv2.rectangle(view, (x - pad, y - pad), (x + k["w"] + pad, y + k["h"] + pad), (0, 215, 255), 1)
-    for k in state["kites"]:
+# Detector results are in full-sensor pixels; the view starts at the crop.
+def draw_kites(view, kites):
+    ox, oy, pad = CROP_W.start, CROP_H.start, 10
+    for k in kites:
         x, y = int(k["x"]) - ox, int(k["y"]) - oy
         cv2.rectangle(view, (x - pad, y - pad), (x + k["w"] + pad, y + k["h"] + pad), (0, 255, 0), 2)
         cv2.putText(view, "kite", (x - pad, y - pad - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
+
+def draw_live(view, state):
+    # Preview extras: the search area and the maybes, then the kites.
+    ox, oy, pad = CROP_W.start, CROP_H.start, 10
+    if state["area"] is not None:
+        cv2.polylines(view, [(state["area"] - [ox, oy]).astype(np.int32)], True, (60, 60, 255), 1)
+    for k in state["maybe"]:
+        x, y = int(k["x"]) - ox, int(k["y"]) - oy
+        cv2.rectangle(view, (x - pad, y - pad), (x + k["w"] + pad, y + k["h"] + pad), (0, 215, 255), 1)
+    draw_kites(view, state["kites"])
 
 def crop(frame):
     # Copy so the text drawn on the public view never touches the raw frame.
