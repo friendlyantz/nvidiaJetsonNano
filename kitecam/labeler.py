@@ -11,6 +11,7 @@ It never touches the camera, so it can be restarted at any time.
 import datetime
 import glob
 import ipaddress
+import json
 import os
 import re
 import sqlite3
@@ -20,6 +21,7 @@ import traceback
 from contextlib import closing
 
 import cv2
+import numpy as np
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 import finder
@@ -243,6 +245,25 @@ def context_image(cid):
     view = cv2.resize(view, None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST)
     ok, jpeg = cv2.imencode(".jpg", view, [cv2.IMWRITE_JPEG_QUALITY, 90])
     return Response(jpeg.tobytes(), mimetype="image/jpeg")
+
+
+@app.route("/area.jpg")
+def area_image():
+    """The latest frame with the water area drawn on it, to check the outline."""
+    files = [f for f in sorted(glob.glob(os.path.join(SAMPLES_DIR, "*", "*.jpg")))[-3:]
+             if time.time() - os.path.getmtime(f) >= 10]
+    frame = cv2.imread(files[-1]) if files else None
+    if frame is None:
+        abort(404)
+    with open(WATER_PATH) as f:
+        poly = np.array(json.load(f)["polygon"], np.int32)
+    x, y, w, h = cv2.boundingRect(poly)
+    x0, y0 = max(0, x - 120), max(0, y - 80)
+    x1, y1 = min(frame.shape[1], x + w + 120), min(frame.shape[0], y + h + 80)
+    view = frame[y0:y1, x0:x1].copy()
+    cv2.polylines(view, [poly - [x0, y0]], True, (0, 0, 255), 2)
+    ok, jpeg = cv2.imencode(".jpg", view, [cv2.IMWRITE_JPEG_QUALITY, 90])
+    return Response(jpeg.tobytes(), mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
 @app.route("/label", methods=["POST"])

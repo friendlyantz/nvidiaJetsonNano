@@ -1,8 +1,8 @@
 {
-  "note": "Water area where kites appear, in full-sensor pixels (3264x2464). Redraw it after moving the camera, and set valid_from to the time of the move so older frames are skipped.",
+  "note": "Water area where kites appear, in full-sensor pixels (3264x2464): from just left of the pier's end to the chimney on the right. The top edge follows the curved horizon, 10-25 px above it, because kites fly a little above the far shore. Redraw it after moving the camera, and set valid_from to the time of the move so older frames are skipped.",
   "valid_from": "2026-12-04 13:15:00",
-  "polygon": [[630, 1145], [800, 1130], [1000, 1117], [1200, 1109], [1400, 1104], [1640, 1100],
-              [1700, 1099], [1880, 1098], [1880, 1116], [1700, 1116], [1700, 1132], [1640, 1142],
-              [1640, 1178], [1415, 1178], [1410, 1255], [1150, 1258], [1000, 1255], [880, 1272],
-              [700, 1275], [630, 1285]]
+  "polygon": [[540, 1139], [600, 1133], [700, 1125], [800, 1117], [900, 1108], [1000, 1101],
+              [1100, 1094], [1200, 1086], [1300, 1080], [1400, 1074], [1500, 1067], [1600, 1062],
+              [1680, 1058], [1680, 1135], [1640, 1142], [1640, 1178], [1415, 1178], [1410, 1255],
+              [1150, 1258], [1000, 1255], [880, 1272], [700, 1275], [560, 1295], [540, 1297]]
 }
