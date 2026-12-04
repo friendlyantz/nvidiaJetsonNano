@@ -465,6 +465,16 @@ def latest_snapshot():
 # The homepage is the live page: Cloudflare serves its images from cache,
 # while the old homepage (a 200 KB still) came from the home connection on
 # every visit.
+def page_links():
+    """Links for the bottom of the public page (e.g. wind observations
+    elsewhere), from the config file on the Jetson: they name the spot."""
+    try:
+        with open(CONFIG_PATH) as f:
+            links = json.load(f).get("links", [])
+    except (OSError, ValueError):
+        return []
+    return [l for l in links if str(l.get("url", "")).startswith(("https://", "http://")) and l.get("label")]
+
 @app.route("/")
 @app.route("/live")
 def live():
@@ -472,7 +482,7 @@ def live():
     # is a shared URL. A bare /latest.jpg would sit in browser caches for
     # hours, because Cloudflare raises the browser max-age to 4 h.
     bucket = int(time.time() // SNAPSHOT_MAX_AGE_S)
-    return render_template("live.html", interval_s=SNAPSHOT_MAX_AGE_S, bucket=bucket)
+    return render_template("live.html", interval_s=SNAPSHOT_MAX_AGE_S, bucket=bucket, links=page_links())
 
 # LAN only while kite detection is being tuned: the public view with boxes
 # around detected kites, about once a second.

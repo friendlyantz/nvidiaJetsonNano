@@ -19,6 +19,8 @@
         .clips figure { margin: 0; max-width: 100%; }
         .clips img { width: 360px; max-width: 100%; image-rendering: pixelated; border-radius: 6px; }
         .clips figcaption { text-align: center; font-size: 0.85em; margin-top: 4px; }
+        footer.links { text-align: center; font-size: 0.85em; margin: 28px 16px 12px; }
+        footer.links a { color: #ccc; }
         p { text-align: center; font-size: 0.9em; }
         a.button { display: inline-block; padding: 0.7em 1.4em; border-radius: 8px;
                    background: #ff5e5b; color: #fff; font-size: 1.1em; font-weight: 600;
@@ -37,6 +39,11 @@
         <p id="lastkite"></p>
         <div class="clips" id="clips"></div>
     </section>
+    {% if links %}
+    <footer class="links">Wind:
+        {% for l in links %}<a href="{{ l.url }}" target="_blank" rel="noopener">{{ l.label }}</a>{% if not loop.last %} · {% endif %}{% endfor %}
+    </footer>
+    {% endif %}
     <script>
         // All viewers request the same URL during each interval (?t=<interval
         // number>), so Cloudflare answers from one cached copy instead of
