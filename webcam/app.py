@@ -1,8 +1,11 @@
 #!/usr/bin/python3
 
+import collections
 import cv2
 import ipaddress
+import json
 import os
+import re
 import time
 import datetime
 import signal
@@ -11,6 +14,7 @@ import threading
 import traceback
 import pdb
 import numpy as np
+from PIL import Image
 from flask import Response, Flask, abort, jsonify, redirect, render_template, request, send_from_directory
 
 # The kite finder lives in ../kitecam, shared with the labelling service.
@@ -71,6 +75,17 @@ latest_view = None   # newest public view (cropped, with text), before JPEG
 camera_started = None
 live_state = {"ready": False, "checked": 0.0, "kites": [], "maybe": [], "area": None}
 
+# A short looping GIF of each kite seen in at least CLIP_MIN_HITS checks, cut
+# from the public view. The newest few show on the public page; each file
+# never changes, so Cloudflare caches it for good.
+CLIPS_DIR = os.environ.get("KITECAM_CLIPS_DIR", "/srv/kitecam/data/clips")
+CLIP_MIN_HITS = 4
+CLIP_MAX_FRAMES = 10
+CLIP_COLOURS = 64
+CLIP_KEEP = 300
+RECENT_SHOWN = 3
+clips_lock = threading.Lock()
+
 # Create the Flask object for the application
 app = Flask(__name__)
 
@@ -117,17 +132,82 @@ def captureFrames():
 def detectKites():
     global live_state
     detector = finder.LiveDetector(WATER_PATH)
+    views = collections.deque(maxlen=40)  # (time, public view) for clips
     while not stop_requested.wait(LIVE_CHECK_S):
-        raw = latest_raw
+        raw, view = latest_raw, latest_view
         if raw is None or time.time() - camera_started < LIVE_SETTLE_S:
             continue
         try:
-            ready = detector.update(raw, time.time())
+            now = time.time()
+            ready = detector.update(raw, now)
+            views.append((now, view))
             live_state = {"ready": ready, "checked": time.time(), "kites": detector.kites(),
                           "maybe": detector.maybe(), "area": detector.water.polygon}
+            for track in detector.ended:
+                if track["hits"] >= CLIP_MIN_HITS:
+                    save_clip(track, list(views))
         except Exception:
             traceback.print_exc()
             stop_requested.wait(60)  # retry, without flooding the log
+
+def load_clips():
+    try:
+        with open(os.path.join(CLIPS_DIR, "index.json")) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return []
+
+recent_clips = load_clips()  # newest first
+
+def save_clip(track, views):
+    """A looping GIF of one kite's track, cut from the public view."""
+    global recent_clips
+    path = track["path"]
+    frames = [(t, v) for t, v in views if v is not None and path[0][0] - 1 <= t <= path[-1][0] + 1]
+    frames = frames[-CLIP_MAX_FRAMES:]
+    if len(frames) < 3:
+        return
+    # One fixed window around the whole path, so the kite moves across it.
+    ox, oy = CROP_W.start, CROP_H.start
+    xs = [p[1] - ox for p in path] + [p[1] + p[3] - ox for p in path]
+    ys = [p[2] - oy for p in path] + [p[2] + p[4] - oy for p in path]
+    view_h, view_w = frames[0][1].shape[:2]
+    w = min(max(max(xs) - min(xs) + 80, 200), 400, view_w)
+    h = min(max(max(ys) - min(ys) + 60, 120), 200, view_h)
+    x0 = min(max((min(xs) + max(xs)) // 2 - w // 2, 0), view_w - w)
+    y0 = min(max((min(ys) + max(ys)) // 2 - h // 2, 0), view_h - h)
+    images = []
+    for t, v in frames:
+        crop = v[y0:y0 + h, x0:x0 + w].copy()
+        p = min(path, key=lambda p: abs(p[0] - t))
+        if abs(p[0] - t) <= 1.5:
+            x, y = p[1] - ox - x0, p[2] - oy - y0
+            cv2.rectangle(crop, (x - 6, y - 6), (x + p[3] + 6, y + p[4] + 6), (0, 255, 0), 1)
+        rgb = Image.fromarray(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB))
+        # No dithering: its speckle compresses badly and the water is smooth.
+        images.append(rgb.convert("P", palette=Image.ADAPTIVE, colors=CLIP_COLOURS, dither=Image.NONE))
+
+    started = datetime.datetime.fromtimestamp(path[0][0])
+    name = os.path.join(started.strftime("%Y-%m-%d"),
+                        "%s_%d.gif" % (started.strftime("%H%M%S"), int(track["cx"])))
+    full = os.path.join(CLIPS_DIR, name)
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    # One frame per second, played at double speed.
+    images[0].save(full, "GIF", save_all=True, append_images=images[1:], duration=500, loop=0)
+    entry = {"file": name, "at": round(path[0][0]), "seconds": round(path[-1][0] - path[0][0])}
+    with clips_lock:
+        recent_clips = [entry] + recent_clips
+        for old in recent_clips[CLIP_KEEP:]:
+            try:
+                os.remove(os.path.join(CLIPS_DIR, old["file"]))
+            except OSError:
+                pass
+        recent_clips = recent_clips[:CLIP_KEEP]
+        tmp = os.path.join(CLIPS_DIR, "index.json.tmp")
+        with open(tmp, "w") as f:
+            json.dump(recent_clips, f)
+        os.replace(tmp, os.path.join(CLIPS_DIR, "index.json"))
+    print("kite clip %s (%d frames, %d KB)" % (name, len(images), os.path.getsize(full) // 1024), flush=True)
 
 # Detector results are in full-sensor pixels; the view starts at the crop.
 def draw_kites(view, kites):
@@ -312,6 +392,25 @@ def preview_status():
     response = jsonify(ready=state["ready"], kites=state["kites"], maybe=state["maybe"],
         checked_s_ago=round(time.time() - state["checked"], 1) if state["checked"] else None)
     response.headers["Cache-Control"] = "no-store"
+    return response
+
+# The newest kite clips for the public page. Not cached by Cloudflare (JSON),
+# but tiny, and the page asks only every 30 s.
+@app.route("/kites/recent.json")
+def recent_kites():
+    clips = recent_clips[:RECENT_SHOWN]
+    response = jsonify(clips=[{"url": "/kites/" + c["file"], "at": c["at"], "seconds": c["seconds"]}
+                              for c in clips])
+    response.headers["Cache-Control"] = "public, max-age=15"
+    return response
+
+@app.route("/kites/<day>/<name>.gif")
+def kite_clip(day, name):
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", day) or not re.match(r"^\d{6}_\d+$", name):
+        abort(404)
+    response = send_from_directory(os.path.join(CLIPS_DIR, day), name + ".gif")
+    # A clip never changes once written.
+    response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
     return response
 
 PICTURE_DIRECTORY = '/home/anton/Desktop'

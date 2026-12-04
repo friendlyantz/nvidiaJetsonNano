@@ -142,11 +142,13 @@ class LiveDetector:
         self.water, self.water_mtime = None, None
         self.history = collections.deque()   # (time, was_there mask)
         self.tracks = []
+        self.ended = []    # tracks that finished in the last update, with their path
 
     def update(self, frame, now):
         """Check one full-sensor BGR frame taken at time now (seconds).
         Returns False while still collecting the first compare_s seconds."""
         mtime = os.path.getmtime(self.water_path)
+        self.ended = []
         if mtime != self.water_mtime:
             # New water area (camera moved): start over.
             self.water, self.water_mtime = Water(self.water_path), mtime
@@ -165,10 +167,10 @@ class LiveDetector:
         strong = [c for c in candidates(current, before, self.water)
                   if c["score"] >= self.min_score and c["area"] >= self.min_area
                   and max(c["w"], c["h"]) >= self.min_long]
-        self._track(strong)
+        self._track(strong, now)
         return True
 
-    def _track(self, found):
+    def _track(self, found, now):
         for t in self.tracks:
             t["seen"] = False
         for c in found:
@@ -178,13 +180,17 @@ class LiveDetector:
             if near:
                 t = min(near, key=lambda t: (t["cx"] - cx) ** 2 + (t["cy"] - cy) ** 2)
             else:
-                t = {"hits": 0}
+                t = {"hits": 0, "first": now, "path": []}
                 self.tracks.append(t)
-            t.update(c, cx=cx, cy=cy, hits=t["hits"] + 1, misses=0, seen=True)
+            t.update(c, cx=cx, cy=cy, hits=t["hits"] + 1, misses=0, seen=True, last=now)
+            t["path"].append((now, c["x"], c["y"], c["w"], c["h"]))
         for t in self.tracks:
             if not t["seen"]:
                 t["misses"] += 1
-        self.tracks = [t for t in self.tracks if t["misses"] <= 2]
+        kept = []
+        for t in self.tracks:
+            (kept if t["misses"] <= 2 else self.ended).append(t)
+        self.tracks = kept
 
     def kites(self):
         """Confirmed kites: seen at least twice, and in the last two checks."""
