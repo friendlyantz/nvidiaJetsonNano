@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 
 import cv2
+import ipaddress
 import os
 import time
 import datetime
@@ -8,7 +9,7 @@ import signal
 import sys
 import threading
 import pdb
-from flask import Response, Flask, render_template, send_from_directory
+from flask import Response, Flask, redirect, render_template, request, send_from_directory
 
 # Latest frame as JPEG bytes, encoded once and shared by every viewer.
 # frame_id goes up on each new camera frame, so each viewer is sent a frame
@@ -156,8 +157,7 @@ def blur(frame):
 
 def publish_frame(frame):
     global latest_jpeg, frame_id
-    # Quality 85 looks the same as the default 95 at about half the bytes,
-    # which matters for /stream viewers on the home upload.
+    # Quality 85 looks the same as the default 95 at about half the bytes.
     ok, encoded_image = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
     if not ok:
         return
@@ -180,8 +180,25 @@ def encodeFrame():
         yield(b'--frame\r\n' b'Content-Type: image/jpeg\r\n\r\n' +
             jpeg + b'\r\n')
 
+def from_lan():
+    # Visitors from the internet arrive through the Cloudflare tunnel, and
+    # Cloudflare adds CF-Connecting-IP to every such request (visitors can't
+    # remove it). Requests on the home network come straight from a private
+    # address without it.
+    if "CF-Connecting-IP" in request.headers:
+        return False
+    try:
+        return ipaddress.ip_address(request.remote_addr).is_private
+    except ValueError:
+        return False
+
+# LAN only. Every viewer gets their own copy of every frame (1-2 Mbit/s),
+# which Cloudflare can't cache, so outside viewers would use up the home
+# upload. Visitors from outside go to the cached /live page instead.
 @app.route("/stream")
 def streamFrames():
+    if not from_lan():
+        return redirect("/live")
     return Response(encodeFrame(), mimetype = "multipart/x-mixed-replace; boundary=frame")
 
 # Latest frame as a cacheable JPEG. Cloudflare keeps a copy for
