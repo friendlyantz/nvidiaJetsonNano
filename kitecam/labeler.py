@@ -27,6 +27,7 @@ import numpy as np
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 import finder
+import sun
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SAMPLES_DIR = os.environ.get("KITECAM_SAMPLES_DIR", "/srv/kitecam/samples")
@@ -51,7 +52,6 @@ NOT_KITE, KITE, UNSURE, RIDER = 0, 1, 2, 3
 CONFIG_PATH = os.environ.get("KITECAM_CONFIG", "/srv/kitecam/config.json")
 WIND_DB = os.path.join(DATA_DIR, "wind.db")
 WIND_EVERY_S = 600
-WIND_HOURS = (6, 22)  # local hours; nobody kites in the dark
 WIND_SCHEMA = """
 CREATE TABLE IF NOT EXISTS wind (
     observed TEXT PRIMARY KEY,  -- the station's local time
@@ -223,7 +223,8 @@ def poll_wind_forever():
         conn.executescript(WIND_SCHEMA)
     while True:
         cfg = wind_config()
-        if cfg and WIND_HOURS[0] <= datetime.datetime.now().hour < WIND_HOURS[1]:
+        # Only while it's light (sun.py): nobody kites in the dark.
+        if cfg and sun.is_daylight(CONFIG_PATH):
             try:
                 obs = fetch_wind(cfg)
                 if obs and obs["observed"]:

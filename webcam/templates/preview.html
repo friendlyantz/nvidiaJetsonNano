@@ -47,7 +47,9 @@
                         '; source: Bureau of Meteorology)';
                 }
                 document.getElementById('wind').textContent = windText;
-                if (s.checked_s_ago === null) {
+                if (s.dark) {
+                    status.textContent = 'Dark: detection paused until first light.';
+                } else if (s.checked_s_ago === null) {
                     status.textContent = 'Warming up: about a minute and a half after a restart.';
                 } else if (s.checked_s_ago > 10) {
                     status.textContent = 'Detector not running (camera off?).';

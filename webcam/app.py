@@ -22,6 +22,7 @@ from flask import Response, Flask, abort, jsonify, redirect, render_template, re
 KITECAM_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "kitecam")
 sys.path.insert(0, KITECAM_DIR)
 import finder
+import sun
 
 # Latest frame as JPEG bytes, encoded once and shared by every viewer.
 # frame_id goes up on each new camera frame, so each viewer is sent a frame
@@ -75,6 +76,8 @@ PUBLIC_KITE_BOXES = True
 # Comparing against a washed-out frame from then makes everything look new.
 LIVE_SETTLE_S = 60
 WATER_PATH = os.path.join(KITECAM_DIR, "water.json")
+# Location for sunrise/sunset (and the wind station), on the Jetson only.
+CONFIG_PATH = os.environ.get("KITECAM_CONFIG", "/srv/kitecam/config.json")
 latest_raw = None    # newest full-sensor frame, read by the detector
 latest_view = None   # newest public view (cropped, with text), before JPEG
 camera_started = None
@@ -135,7 +138,9 @@ def captureFrames():
         latest_raw = raw
 
         if time.time() - last_sample >= SAMPLE_INTERVAL_S:
-            save_sample(raw)
+            # No training frames after dark: there's nothing to see.
+            if sun.is_daylight(CONFIG_PATH):
+                save_sample(raw)
             last_sample = time.time()
 
         frame = crop(raw)
@@ -160,7 +165,7 @@ def captureFrames():
 
 def detectKites():
     global live_state
-    detector = finder.LiveDetector(WATER_PATH)
+    detector = None
     views = collections.deque(maxlen=40)  # (time, public view) for clips
     pruned = 0
     os.makedirs(os.path.dirname(TRACKS_DB), exist_ok=True)
@@ -173,6 +178,17 @@ def detectKites():
         raw, view = latest_raw, latest_view
         if raw is None or time.time() - camera_started < LIVE_SETTLE_S:
             continue
+        if not sun.is_daylight(CONFIG_PATH):
+            # Paused after sunset. Start a fresh detector at first light, so
+            # it never compares the morning with last night's frames.
+            if detector is not None or not live_state.get("dark"):
+                detector = None
+                views.clear()
+                live_state = {"ready": False, "checked": time.time(), "kites": [], "maybe": [],
+                              "area": None, "zones": [], "dark": True}
+            continue
+        if detector is None:
+            detector = finder.LiveDetector(WATER_PATH)
         try:
             now = time.time()
             ready = detector.update(raw, now)
@@ -478,6 +494,7 @@ def preview_status():
         abort(403)
     state = live_state
     response = jsonify(ready=state["ready"], kites=state["kites"], maybe=state["maybe"], wind=latest_wind(),
+        dark=bool(state.get("dark")),
         checked_s_ago=round(time.time() - state["checked"], 1) if state["checked"] else None)
     response.headers["Cache-Control"] = "no-store"
     return response
