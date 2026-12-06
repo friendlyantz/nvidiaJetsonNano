@@ -49,6 +49,20 @@
                    background: #ff5e5b; color: #fff; font-size: 1.1em; font-weight: 600;
                    text-decoration: none; }
         a.button:hover, a.button:focus-visible { background: #e64a47; }
+        /* What it costs to run, folded away under the beer button. */
+        #costs { max-width: 420px; margin: -6px auto 0; padding: 0 16px; font-size: 0.85em; }
+        #costs summary { text-align: center; cursor: pointer; color: #888; list-style: none; padding: 4px; }
+        #costs summary::-webkit-details-marker { display: none; }
+        #costs summary::after { content: ' ▾'; }
+        #costs[open] summary::after { content: ' ▴'; }
+        #costs summary:hover, #costs summary:focus-visible { color: #ccc; }
+        #costs table { width: 100%; border-collapse: collapse; margin-top: 6px; }
+        #costs td { padding: 6px 0; vertical-align: top; color: #ddd; border-top: 1px solid #222; }
+        #costs td small { display: block; color: #777; }
+        #costs td.n { text-align: right; padding-left: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+        #costs p { margin: 8px 0 0; font-size: 1em; font-variant-numeric: tabular-nums; }
+        #costs p b { color: #ddd; font-weight: 600; }
+        #costs .sub { color: #777; font-weight: 400; }
     </style>
 </head>
 <body>
@@ -57,6 +71,24 @@
         <img id="fade" alt="" aria-hidden="true">
     </div>
     <p><a class="button" href="https://ko-fi.com/friendlyantz" target="_blank" rel="noopener">🍺 Buy the janitor a beer</a></p>
+    {# Running costs, in AUD. Electricity: 5-10 W at the wall; the counters
+       use the middle of that. Hours: ~40 building it, plus ~10 of
+       labelling (labelled_at times in kitecam.db, 7 Dec 2026). Past days:
+       it also ran for a couple of months in 2024–25. #}
+    {% set kit_aud = 350 %}{% set watts_low = 5 %}{% set watts_high = 10 %}{% set aud_per_kwh = 0.30 %}{% set hours = 50 %}{% set beers_per_hour = 1 %}{% set upkeep_min = 15 %}{% set past_days = 60 %}
+    <details id="costs">
+        <summary>What it costs to run</summary>
+        <table>
+            <tr><td>Equipment and hosting<small>Waveshare JetBot kit (Jetson Nano, Wi-Fi, camera), fan, SD card, power supply; Cloudflare hosts it for free</small></td>
+                <td class="n">A${{ kit_aud }}</td></tr>
+            <tr><td>Electricity<small>{{ watts_low }}–{{ watts_high }} W, {{ '%.0f' % (watts_low * 24 / 1000 * aud_per_kwh * 100) }}–{{ '%.0f' % (watts_high * 24 / 1000 * aud_per_kwh * 100) }}¢ a day</small></td>
+                <td class="n">A$<span id="power"></span><span class="sub" id="powersub"></span></td></tr>
+            <tr><td>Engineering and training<small>beer hours: building it and hand-labelling tens of thousands of images regularly</small></td>
+                <td class="n"><span id="beers"></span><span class="sub" id="beerssub"></span> 🍺</td></tr>
+        </table>
+        <p>Spent so far <b>A$<span id="spent"></span><span class="sub" id="spentsub"></span></b></p>
+        <p>Your visit so far <b><span id="visit"></span>¢</b> of electricity</p>
+    </details>
     <section id="today" hidden>
         <h2>Today</h2>
         <p id="todaytext"></p>
@@ -243,6 +275,37 @@
             show(Math.min(Math.max(hover + (e.key === 'ArrowLeft' ? -1 : 1), 0), today.peaks.length - 1));
         });
         window.addEventListener('resize', render);
+
+        // Running costs: the electricity ticks up in fractions of a cent, and
+        // the beers for upkeep in fractions of a beer, while the section is open.
+        var KIT_AUD = {{ kit_aud }};
+        var AUD_PER_MS = ({{ watts_low }} + {{ watts_high }}) / 2 / 1000 * {{ aud_per_kwh }} / 3600000;
+        var PAST_MS = {{ past_days }} * 86400000;     // the earlier runs, in 2024–25
+        var SINCE = new Date(2026, 11, 6).getTime();  // on day and night since then
+        var BEERS = {{ hours * beers_per_hour }};
+        var BEERS_PER_MS = {{ upkeep_min }} / 60 * {{ beers_per_hour }} / 86400000;
+        var opened = Date.now(), ticker = null;
+        var costs = document.getElementById('costs');
+        // Two decimals in full, then the rest faint.
+        function digits(id, value, places) {
+            var s = value.toFixed(places), cut = s.length - places + 2;
+            document.getElementById(id).textContent = s.slice(0, cut);
+            document.getElementById(id + 'sub').textContent = s.slice(cut);
+        }
+        function tick() {
+            var now = Date.now(), power = (PAST_MS + now - SINCE) * AUD_PER_MS;
+            digits('power', power, 7);
+            digits('spent', KIT_AUD + power, 7);
+            digits('beers', BEERS + (now - SINCE) * BEERS_PER_MS, 6);
+            document.getElementById('visit').textContent = ((now - opened) * AUD_PER_MS * 100).toFixed(6);
+        }
+        function ticking() {
+            clearInterval(ticker);
+            ticker = null;
+            if (costs.open && !document.hidden) { tick(); ticker = setInterval(tick, 100); }
+        }
+        costs.addEventListener('toggle', ticking);
+        document.addEventListener('visibilitychange', ticking);
 
         loadKites();
         setInterval(loadKites, {{ recent_s }} * 1000);
