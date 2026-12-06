@@ -452,8 +452,9 @@ def path_in_view(track):
     return 2 * sum(in_view(p[1] + p[3] / 2.0, p[2] + p[4] / 2.0) for p in track["path"]) >= len(track["path"])
 
 # Detector results are in full-sensor pixels; the view starts at the crop.
-# Each kite is labelled with the model's confidence ("kite" alone without a
-# model), on the public view and /preview alike.
+# Each kite is labelled with the model's confidence, just "NN%" (the box
+# says it's a kite; no label without a model), on the public view and
+# /preview alike.
 def draw_kites(view, kites):
     ox, oy, pad = CROP_W.start, CROP_H.start, 8
     for k in kites:
@@ -463,7 +464,8 @@ def draw_kites(view, kites):
         draw_corners(view, x - pad, y - pad, x + k["w"] + pad, y + k["h"] + pad, KITE_BGR)
         # The tag above the box, or below it when the box is at the top edge.
         tag_y = y - pad - 3 if y - pad - 3 >= 18 else y + k["h"] + pad + 21
-        draw_label(view, "kite" if k.get("p") is None else "kite " + percent(k["p"]), x - pad, tag_y, KITE_BGR)
+        if k.get("p") is not None:
+            draw_label(view, percent(k["p"]), x - pad, tag_y, KITE_BGR)
 
 def public_boxes(state):
     """The kites to box on the public view: none while detection isn't
