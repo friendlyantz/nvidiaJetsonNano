@@ -8,3 +8,4 @@ dataset/
 *.onnx
 .venv/
 mise.local.toml
+nohup.out
