@@ -30,14 +30,17 @@
         .clips figure { margin: 0; max-width: 100%; }
         .clips img { width: 360px; max-width: 100%; image-rendering: pixelated; border-radius: 6px; }
         .clips figcaption { text-align: center; font-size: 0.85em; margin-top: 4px; }
-        /* Today: most kites out at once per 10 minutes, first light to dusk. */
-        #today { max-width: 720px; margin: 0 auto; padding: 0 16px; }
-        #today h2 { font-size: 1em; font-weight: 600; color: #ddd; text-align: center; margin: 18px 0 4px; }
+        /* Kites out: most kites out at once per 10 minutes, yesterday and
+           today, first light to dusk. */
+        #days { max-width: 720px; margin: 0 auto; padding: 0 16px; }
+        #days h2 { font-size: 1em; font-weight: 600; color: #ddd; text-align: center; margin: 18px 0 8px; }
         .strip { position: relative; }
         .strip svg { display: block; width: 100%; overflow: visible; touch-action: pan-y; }
         .strip svg:focus { outline: none; }
         .strip svg:focus-visible { outline: 2px solid #666; outline-offset: 4px; border-radius: 4px; }
         .strip text { fill: #888; font-size: 11px; font-variant-numeric: tabular-nums; }
+        .strip text.name { fill: #aaa; }
+        .strip text.none { fill: #555; }
         .strip .tip { position: absolute; top: -6px; transform: translate(-50%, -100%);
                       background: #262330; color: #eee; font-size: 0.8em; padding: 4px 8px;
                       border-radius: 6px; white-space: nowrap; pointer-events: none; }
@@ -89,9 +92,8 @@
         <p>Spent so far <b>A$<span id="spent"></span><span class="sub" id="spentsub"></span></b></p>
         <p>Your visit so far <b><span id="visit"></span>¢</b> of electricity</p>
     </details>
-    <section id="today" hidden>
-        <h2>Today</h2>
-        <p id="todaytext"></p>
+    <section id="days" hidden>
+        <h2>Kites out</h2>
         <div class="strip">
             <svg id="strip" role="img" tabindex="0"></svg>
             <div class="tip" id="tip" aria-live="polite" hidden></div>
@@ -146,7 +148,7 @@
             // Same 30 s slot for every viewer, so Cloudflare serves one cached copy.
             var slot = Math.floor(Date.now() / ({{ recent_s }} * 1000));
             fetch('/kites/recent.js?t=' + slot).then(function (r) { return r.json(); }).then(function (d) {
-                drawToday(d.today);
+                drawDays(d.days);
                 var box = document.getElementById('kites');
                 if (!d.clips.length) { box.hidden = true; return; }
                 document.getElementById('lastkite').textContent = 'Last kiter spotted ' + ago(d.clips[0].at) + '.';
@@ -168,13 +170,17 @@
             }).catch(function () {});
         }
 
-        // Today: the most kites out at once in each bin (10 minutes), first
-        // light to dusk, from the same JSON as the clips. One bar per bin;
-        // hover, tap or the arrow keys show a bin's count.
-        var today = null, hover = -1;
+        // Kites out: the most kites out at once in each bin (10 minutes),
+        // yesterday and today, first light to dusk, from the same JSON as the
+        // clips. One row a day on a shared clock; hover, tap or the arrow
+        // keys show a bin's count.
+        var days = null, hover = null;  // hover: [row, bin]
         var strip = document.getElementById('strip');
         var tip = document.getElementById('tip');
-        var ONGOING_S = 15 * 60;  // a session this recent is still on
+        var NAMES = ['Yesterday', 'Today'];
+        var NAME = 14, TOP = 14, H = 32, GAP = 10, AXIS = 18, ROW = NAME + TOP + H;
+        function rowTop(r) { return r * (ROW + GAP); }
+        function bins() { return Math.round((days.end - days.start) / days.bin); }
         function el(name, attrs, parent) {
             var e = document.createElementNS('http://www.w3.org/2000/svg', name);
             for (var k in attrs) e.setAttribute(k, attrs[k]);
@@ -182,97 +188,109 @@
             return e;
         }
         function kites(n) { return n === 1 ? '1 kite' : n + ' kites'; }
-        function most(t) { return Math.max.apply(null, t.peaks); }
+        function most(peaks) { return Math.max.apply(null, [0].concat(peaks)); }
+        function none(day) { return day.peaks.length < bins() ? 'none yet' : 'none spotted'; }
         // A column with a 4px rounded top and a square foot.
         function bar(x, y, w, h) {
             var r = Math.min(4, w / 2, h);
             return 'M' + x + ',' + (y + h) + 'V' + (y + r) + 'Q' + x + ',' + y + ' ' + (x + r) + ',' + y +
                    'H' + (x + w - r) + 'Q' + (x + w) + ',' + y + ' ' + (x + w) + ',' + (y + r) + 'V' + (y + h) + 'Z';
         }
-        function drawToday(t) {
-            today = t;
-            document.getElementById('today').hidden = !t;
-            if (!t) return;
-            var now = Date.now() / 1000;
-            var parts = t.sessions.map(function (s) {
-                return now - s[1] < ONGOING_S ? 'since ' + clock(s[0]) : clock(s[0]) + '–' + clock(s[1]);
-            });
-            var when = parts.length > 1 ? parts.slice(0, -1).join(', ') + ' and ' + parts[parts.length - 1] : parts[0];
-            var n = most(t);
-            var text = 'Kiters out ' + when + (n > 1 ? ' · up to ' + n + ' at once' : '') + '.';
-            document.getElementById('todaytext').textContent = text;
-            strip.setAttribute('aria-label', text + ' Chart: most kites out at once in each ' +
-                Math.round(t.bin / 60) + ' minutes, ' + clock(t.from) + ' to ' + clock(t.to) + '.');
+        function drawDays(d) {
+            days = d || null;
+            document.getElementById('days').hidden = !days;
+            if (!days) return;
+            strip.setAttribute('aria-label', 'The most kites out at once in each ' + Math.round(days.bin / 60) +
+                ' minutes. ' + days.days.map(function (day, r) {
+                    var n = most(day.peaks);
+                    return NAMES[r] + ': ' + (n ? 'up to ' + kites(n) + ' at once.' : none(day) + '.');
+                }).join(' '));
             render();
         }
         function render() {
-            var t = today;
-            if (!t) return;
-            var W = strip.parentNode.clientWidth, TOP = 16, H = 48, AXIS = 18, base = TOP + H;
-            var bins = Math.round((t.to - t.from) / t.bin), slot = W / bins;
-            var bw = Math.min(slot - (slot >= 6 ? 2 : 1), 24), n = most(t), scale = Math.max(n, 3);
-            strip.setAttribute('viewBox', '0 0 ' + W + ' ' + (base + AXIS));
-            strip.setAttribute('height', base + AXIS);
+            if (!days) return;
+            var W = strip.parentNode.clientWidth, slot = W / bins();
+            var bw = Math.min(slot - (slot >= 6 ? 2 : 1), 24);
+            var scale = Math.max.apply(null, [3].concat(days.days.map(function (day) { return most(day.peaks); })));
+            var bottom = rowTop(days.days.length - 1) + ROW;
+            strip.setAttribute('viewBox', '0 0 ' + W + ' ' + (bottom + AXIS));
+            strip.setAttribute('height', bottom + AXIS);
             strip.textContent = '';
-            if (hover >= 0) el('rect', { x: hover * slot, y: 0, width: slot, height: base, rx: 3, fill: '#ffffff14' }, strip);
-            // The baseline, fainter for the rest of the day still to come.
-            var past = t.peaks.length * slot;
-            el('line', { x1: 0, x2: past, y1: base + 0.5, y2: base + 0.5, stroke: '#444' }, strip);
-            if (past < W) el('line', { x1: past, x2: W, y1: base + 0.5, y2: base + 0.5, stroke: '#262626' }, strip);
-            var labelled = false;
-            t.peaks.forEach(function (p, i) {
-                if (!p) return;
-                var h = Math.max(2, Math.round(p / scale * H)), x = i * slot + (slot - bw) / 2;
-                el('path', { d: bar(x, base - h, bw, h), fill: '#4ade80' }, strip);
-                if (p === n && !labelled) {  // the busiest bin carries its count
-                    labelled = true;
-                    el('text', { x: x + bw / 2, y: base - h - 4, 'text-anchor': 'middle' }, strip).textContent = p;
-                }
+            days.days.forEach(function (day, r) {
+                var top = rowTop(r), base = top + ROW, n = most(day.peaks), labelled = false;
+                if (hover && hover[0] === r)
+                    el('rect', { x: hover[1] * slot, y: top + NAME, width: slot, height: TOP + H, rx: 3, fill: '#ffffff14' }, strip);
+                el('text', { x: 0, y: top + 11, 'class': 'name' }, strip).textContent = NAMES[r];
+                // The baseline, fainter for the rest of the day still to come.
+                var past = Math.min(day.peaks.length * slot, W);
+                if (past > 0) el('line', { x1: 0, x2: past, y1: base + 0.5, y2: base + 0.5, stroke: '#444' }, strip);
+                if (past < W) el('line', { x1: past, x2: W, y1: base + 0.5, y2: base + 0.5, stroke: '#262626' }, strip);
+                if (!n) el('text', { x: W / 2, y: base - H / 2 + 4, 'text-anchor': 'middle', 'class': 'none' }, strip)
+                    .textContent = none(day);
+                day.peaks.forEach(function (p, i) {
+                    if (!p) return;
+                    var h = Math.max(2, Math.round(p / scale * H)), x = i * slot + (slot - bw) / 2;
+                    el('path', { d: bar(x, base - h, bw, h), fill: '#4ade80' }, strip);
+                    if (p === n && !labelled) {  // the day's busiest bin carries its count
+                        labelled = true;
+                        el('text', { x: x + bw / 2, y: base - h - 4, 'text-anchor': 'middle' }, strip).textContent = p;
+                    }
+                });
             });
             // Every third hour along the bottom.
-            var d = new Date(t.from * 1000);
-            d.setMinutes(0, 0, 0);
-            for (; d.getTime() / 1000 <= t.to; d.setHours(d.getHours() + 1)) {
-                var at = d.getTime() / 1000;
-                if (at < t.from || d.getHours() % 3) continue;
-                var x = (at - t.from) / (t.to - t.from) * W;
-                el('text', { x: x, y: base + 14, 'text-anchor': x < 16 ? 'start' : x > W - 16 ? 'end' : 'middle' }, strip)
-                    .textContent = d.toLocaleTimeString([], { hour: 'numeric' });
+            for (var hr = Math.ceil(days.start / 3600); hr * 3600 <= days.end; hr++) {
+                if (hr % 3) continue;
+                var x = (hr * 3600 - days.start) / (days.end - days.start) * W;
+                el('text', { x: x, y: bottom + 14, 'text-anchor': x < 16 ? 'start' : x > W - 16 ? 'end' : 'middle' }, strip)
+                    .textContent = new Date(2000, 0, 1, hr).toLocaleTimeString([], { hour: 'numeric' });
             }
         }
-        function show(i) {
-            if (!today || i < 0 || i >= today.peaks.length) return hide();
-            var p = today.peaks[i], at = today.from + i * today.bin;
-            if (i !== hover) { hover = i; render(); }
+        function show(r, i) {
+            var day = days && days.days[r];
+            if (!day || i < 0 || i >= day.peaks.length) return hide();
+            var p = day.peaks[i], at = day.from + i * days.bin;
+            if (!hover || hover[0] !== r || hover[1] !== i) { hover = [r, i]; render(); }
             tip.textContent = '';
             var b = document.createElement('b');
             b.textContent = p ? kites(p) + (p > 1 ? ' at once' : '') : 'none spotted';
             tip.appendChild(b);
-            tip.appendChild(document.createTextNode(' · ' + clock(at) + '–' + clock(at + today.bin)));
+            tip.appendChild(document.createTextNode(' · ' + NAMES[r].toLowerCase() + ' ' + clock(at) + '–' + clock(at + days.bin)));
             tip.hidden = false;
             var W = strip.parentNode.clientWidth, half = tip.offsetWidth / 2;
-            var x = (i + 0.5) * W / Math.round((today.to - today.from) / today.bin);
-            tip.style.left = Math.min(Math.max(x, half), W - half) + 'px';
+            tip.style.left = Math.min(Math.max((i + 0.5) * W / bins(), half), W - half) + 'px';
+            tip.style.top = (rowTop(r) + NAME - 2) + 'px';
         }
         function hide() {
             tip.hidden = true;
-            if (hover >= 0) { hover = -1; render(); }
+            if (hover) { hover = null; render(); }
         }
         function pick(e) {
-            var r = strip.getBoundingClientRect();
-            show(Math.floor((e.clientX - r.left) / r.width * Math.round((today.to - today.from) / today.bin)));
+            if (!days) return;
+            var box = strip.getBoundingClientRect();
+            var r = Math.floor((e.clientY - box.top + GAP / 2) / (ROW + GAP));
+            show(Math.min(Math.max(r, 0), days.days.length - 1),
+                 Math.floor((e.clientX - box.left) / box.width * bins()));
         }
         strip.addEventListener('pointermove', pick);
         strip.addEventListener('pointerdown', pick);
         // A mouse leaving hides it; a tap's count stays until a tap elsewhere.
         strip.addEventListener('pointerleave', function (e) { if (e.pointerType === 'mouse') hide(); });
         document.addEventListener('pointerdown', function (e) { if (!strip.contains(e.target)) hide(); });
-        strip.addEventListener('focus', function () { if (today) show(hover >= 0 ? hover : today.peaks.length - 1); });
+        // The keyboard starts at the latest bin; left/right move along a day,
+        // up/down between days.
+        strip.addEventListener('focus', function () {
+            if (!days) return;
+            if (hover) return show(hover[0], hover[1]);
+            for (var r = days.days.length - 1; r >= 0; r--)
+                if (days.days[r].peaks.length) return show(r, days.days[r].peaks.length - 1);
+        });
         strip.addEventListener('blur', hide);
         strip.addEventListener('keydown', function (e) {
-            if (!today || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+            var step = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] }[e.key];
+            if (!days || !hover || !step) return;
             e.preventDefault();
-            show(Math.min(Math.max(hover + (e.key === 'ArrowLeft' ? -1 : 1), 0), today.peaks.length - 1));
+            var r = Math.min(Math.max(hover[0] + step[0], 0), days.days.length - 1), len = days.days[r].peaks.length;
+            if (len) show(r, Math.min(Math.max(hover[1] + step[1], 0), len - 1));
         });
         window.addEventListener('resize', render);
 

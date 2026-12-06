@@ -115,10 +115,12 @@ CLIP_PRUNE_EVERY_S = 600
 RECENT_SHOWN = 3
 clips_lock = threading.Lock()
 
-# The "Today" strip on the public page: the most kites out at once in each
-# TODAY_BIN_S, from first light to dusk, sent with the recent clips.
-TODAY_BIN_S = 600
-today_cache = {"slot": None, "value": None, "day": None, "span": None}
+# The "Kites out" strip on the public page: the most kites out at once in
+# each STRIP_BIN_S, yesterday and today, first light to dusk, sent with the
+# recent clips.
+STRIP_BIN_S = 600
+strip_cache = {"slot": None, "value": None}
+camera_days = {}  # "YYYY-MM-DD": (first light, dusk)
 
 # Every track seen in 2+ checks, for working out the spot's conditions: where
 # kiters ride, how fast, whether they jump. Path points are
@@ -751,47 +753,65 @@ def preview_status():
     response.headers["Cache-Control"] = "no-store"
     return response
 
-def camera_day(now):
-    """(first light, dusk) today, when the camera is up; 06:00-21:00 without
-    a location. Worked out once a day."""
-    day = time.strftime("%Y-%m-%d", time.localtime(now))
-    if today_cache["day"] != day:
-        span = sun.light_span(CONFIG_PATH, sun.CAMERA_ELEVATION, now)
-        if span is None:
-            lt = time.localtime(now)
-            midnight = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
-            span = (midnight + 6 * 3600, midnight + 21 * 3600)
-        today_cache["day"], today_cache["span"] = day, span
-    return today_cache["span"]
+def midnight(when):
+    """Unix time of the local midnight that starts when's day."""
+    lt = time.localtime(when)
+    return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
 
-def today_kites(now):
-    """Today's kiting so far, or None if there's been none.
+def clock_s(when):
+    """when as seconds after midnight on the local clock (so a day with a
+    daylight-saving change still lines up with the others)."""
+    lt = time.localtime(when)
+    return lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec
+
+def camera_day(when):
+    """(first light, dusk) on when's local day, when the camera is up;
+    06:00-21:00 without a location. Worked out once a day."""
+    day = time.strftime("%Y-%m-%d", time.localtime(when))
+    if day not in camera_days:
+        span = sun.light_span(CONFIG_PATH, sun.CAMERA_ELEVATION, when)
+        if span is None:
+            span = (midnight(when) + 6 * 3600, midnight(when) + 21 * 3600)
+        if len(camera_days) > 3:
+            camera_days.clear()
+        camera_days[day] = span
+    return camera_days[day]
+
+def kite_days(now):
+    """Kiting yesterday and today (so far), for the strip on the public page.
 
     Counted like the ntfy messages and Bora (notify.py's bar), so all three
     agree. Only sessions of notify.MIN_TRACKS+ tracks count: a single track
     the model lets through would otherwise sit on the page all day.
-      from, to: the day's axis (first light to dusk), on TODAY_BIN_S marks
-      peaks: the most kites out at once in each bin, up to now
-      sessions: [start, end, most at once] of each session"""
-    lt = time.localtime(now)
-    midnight = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+      start, end: the clock axis both days share, in seconds after midnight,
+        on STRIP_BIN_S marks: the earlier first light to the later dusk,
+        widened to any kiting outside them
+      days: yesterday then today, each {"from": Unix time of its first bin,
+        "peaks": the most kites out at once in each bin, up to now}"""
+    today = midnight(now)
+    days = [midnight(today - 12 * 3600), today]
     try:
-        tracks = [t for t in notify.kite_tracks(TRACKS_DB, midnight) if t[0] <= now]
+        tracks = [t for t in notify.kite_tracks(TRACKS_DB, days[0]) if t[0] <= now]
     except sqlite3.Error:
-        return None  # no tracks.db yet
-    found = [s for s in notify.sessions(tracks) if len(s) >= notify.MIN_TRACKS]
-    if not found:
-        return None
-    tracks = [t for s in found for t in s]
-    first, last = camera_day(now)
-    first = int(min(first, tracks[0][0]) // TODAY_BIN_S * TODAY_BIN_S)
-    last = int(-(-max(last, max(t[1] for t in tracks)) // TODAY_BIN_S) * TODAY_BIN_S)
-    peaks = []
-    for b in range(first, int(min(now, last - 1)) + 1, TODAY_BIN_S):
-        inside = [(max(s, b), min(e, b + TODAY_BIN_S)) for s, e, _ in tracks if s < b + TODAY_BIN_S and e > b]
-        peaks.append(notify.peak(inside))
-    return {"from": first, "to": last, "bin": TODAY_BIN_S, "peaks": peaks,
-            "sessions": [[int(s[0][0]), int(max(t[1] for t in s)), notify.peak(s)] for s in found]}
+        tracks = []  # no tracks.db yet
+    tracks = [t for s in notify.sessions(tracks) if len(s) >= notify.MIN_TRACKS for t in s]
+    spans = [camera_day(d + 12 * 3600) for d in days]
+    start = min([clock_s(s[0]) for s in spans] + [clock_s(t[0]) for t in tracks])
+    end = max([clock_s(s[1] - 1) + 1 for s in spans] + [clock_s(t[1]) for t in tracks])
+    start, end = start // STRIP_BIN_S * STRIP_BIN_S, -(-end // STRIP_BIN_S) * STRIP_BIN_S
+    out = []
+    for d in days:
+        lt = time.localtime(d)
+        first = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday,
+                                 start // 3600, start % 3600 // 60, 0, 0, 0, -1)))
+        peaks = []
+        for b in range(first, first + end - start, STRIP_BIN_S):
+            if b > now:
+                break
+            inside = [(max(s, b), min(e, b + STRIP_BIN_S)) for s, e, _ in tracks if s < b + STRIP_BIN_S and e > b]
+            peaks.append(notify.peak(inside))
+        out.append({"from": first, "peaks": peaks})
+    return {"start": start, "end": end, "bin": STRIP_BIN_S, "days": out}
 
 # The newest kite clips and today's strip for the public page. Served as .js
 # because Cloudflare caches by file extension and leaves .json alone; the
@@ -804,12 +824,12 @@ def recent_kites():
         return off
     now = time.time()
     slot = int(now // RECENT_EVERY_S)
-    if today_cache["slot"] != slot:
-        today_cache["value"], today_cache["slot"] = today_kites(now), slot
+    if strip_cache["slot"] != slot:
+        strip_cache["value"], strip_cache["slot"] = kite_days(now), slot
     clips = [c for c in recent_clips if c["at"] >= now - CLIP_KEEP_S][:RECENT_SHOWN]
     body = json.dumps({"clips": [{"url": "/kites/" + c["file"], "at": c["at"], "seconds": c["seconds"]}
                                  for c in clips],
-                       "today": today_cache["value"]})
+                       "days": strip_cache["value"]})
     return Response(body, mimetype="application/json",
                     headers={"Cache-Control": "public, max-age=%d" % RECENT_EVERY_S})
 
