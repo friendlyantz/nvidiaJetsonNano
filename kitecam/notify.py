@@ -11,6 +11,8 @@ kites:
     with less than SESSION_GAP_S between them;
   - it's announced once it has MIN_TRACKS such tracks within WINDOW_S, so a
     lone boat the model lets through can't trigger it;
+  - during a session, "Getting busy" goes out when at least BUSY_KITES are
+    out at once and BUSY_STEP more than last announced;
   - at most one message every MIN_APART_S, and MAX_PER_DAY a day.
 The message has no station wind: BOM's terms don't allow passing it on.
 
@@ -35,9 +37,11 @@ CHECK_EVERY_S = 60
 WINDOW_S = 15 * 60
 MIN_TRACKS = 3
 MIN_HITS = 3
-SESSION_GAP_S = 60 * 60
-MIN_APART_S = 3 * 3600
-MAX_PER_DAY = 3
+SESSION_GAP_S = 30 * 60
+MIN_APART_S = 60 * 60
+MAX_PER_DAY = 8
+BUSY_KITES = 3
+BUSY_STEP = 2
 
 
 def config(config_path):
@@ -70,8 +74,9 @@ def peak(tracks):
 
 
 def due(tracks, now, state):
-    """The kite tracks of the last WINDOW_S if a message is due, else None.
-    tracks: the last day's kite tracks, oldest first; state: what was sent."""
+    """("start" or "busy", the kite tracks of the last WINDOW_S) if a message
+    is due, else None. tracks: the last day's kite tracks, oldest first;
+    state: what was sent."""
     if not tracks:
         return None
     # Sessions: tracks with less than SESSION_GAP_S between them.
@@ -81,23 +86,29 @@ def due(tracks, now, state):
             start = s
         end = e if end is None else max(end, e)
     last_sent = state.get("last_sent", 0)
-    if last_sent >= start:
-        return None  # this session was announced already
     recent = [t for t in tracks if t[1] >= now - WINDOW_S]
     if len(recent) < MIN_TRACKS or now - last_sent < MIN_APART_S:
         return None
     today = datetime.date.fromtimestamp(now).isoformat()
     if state.get("day") == today and state.get("sent_today", 0) >= MAX_PER_DAY:
         return None
-    return recent
+    if last_sent < start:
+        return "start", recent
+    # Announced already: only news if it's got busier.
+    if peak(recent) >= max(BUSY_KITES, state.get("peak", 0) + BUSY_STEP):
+        return "busy", recent
+    return None
 
 
-def message(recent, cfg):
+def message(kind, recent, cfg):
     url = cfg.get("url", "").rstrip("/")
     n = peak(recent)
-    msg = {"title": "Kiters on the water",
-           "message": ("A kiter is out, seen several times in the last %d minutes." % (WINDOW_S // 60) if n <= 1 else
-                       "Up to %d kites at once in the last %d minutes." % (n, WINDOW_S // 60))}
+    if kind == "busy":
+        msg = {"title": "Getting busy", "message": "Up to %d kites at once now." % n}
+    else:
+        msg = {"title": "Kiters on the water",
+               "message": ("A kiter is out, seen several times in the last %d minutes." % (WINDOW_S // 60)
+                           if n <= 1 else "Up to %d kites at once in the last %d minutes." % (n, WINDOW_S // 60))}
     if url:
         msg["click"] = url + "/"
         clips = [t[2] for t in recent if t[2]]
@@ -131,10 +142,11 @@ def check(config_path, tracks_db, state_path, now, dry_run=False):
     if not os.path.exists(tracks_db) or (cfg is None and not dry_run):
         return None
     state = load_state(state_path)
-    recent = due(kite_tracks(tracks_db, now - 24 * 3600), now, state)
-    if recent is None:
+    found = due(kite_tracks(tracks_db, now - 24 * 3600), now, state)
+    if found is None:
         return None
-    msg = message(recent, cfg or {})
+    kind, recent = found
+    msg = message(kind, recent, cfg or {})
     if dry_run:
         return msg
     send(cfg, msg)
@@ -142,7 +154,7 @@ def check(config_path, tracks_db, state_path, now, dry_run=False):
     sent = state.get("sent_today", 0) if state.get("day") == today else 0
     tmp = state_path + ".tmp"
     with open(tmp, "w") as f:
-        json.dump({"last_sent": now, "day": today, "sent_today": sent + 1}, f)
+        json.dump({"last_sent": now, "day": today, "sent_today": sent + 1, "peak": peak(recent)}, f)
     os.replace(tmp, state_path)
     print("ntfy: sent to %s: %s" % (cfg["topic"], msg["message"]), flush=True)
     return msg
