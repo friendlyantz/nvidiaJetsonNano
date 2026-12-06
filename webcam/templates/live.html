@@ -99,6 +99,7 @@
             <svg id="strip" role="img" tabindex="0"></svg>
             <div class="tip" id="tip" aria-live="polite" hidden></div>
         </div>
+        <p id="where" hidden></p>
     </section>
     <section id="kites" hidden>
         <h2>Recent kiters</h2>
@@ -197,10 +198,45 @@
             return 'M' + x + ',' + (y + h) + 'V' + (y + r) + 'Q' + x + ',' + y + ' ' + (x + r) + ',' + y +
                    'H' + (x + w - r) + 'Q' + (x + w) + ',' + y + ' ' + (x + w) + ',' + (y + r) + 'V' + (y + h) + 'Z';
         }
+        // Where the kites were: kite-time in each zone (seconds, left to right
+        // as in the picture) as whole percentages that add up to 100, zones
+        // with none left out, e.g. "middle 60% · shore 40%".
+        function shares(secs) {
+            var names = days.zones || [], total = 0;
+            if (!secs) return '';
+            secs.forEach(function (s) { total += s; });
+            if (!total) return '';
+            var exact = secs.map(function (s) { return s * 100 / total; });
+            var pct = exact.map(Math.floor), left = 100;
+            pct.forEach(function (p) { left -= p; });
+            exact.map(function (e, i) { return [e - pct[i], i]; })
+                .sort(function (a, b) { return b[0] - a[0]; })
+                .slice(0, left).forEach(function (r) { pct[r[1]]++; });
+            return names.map(function (z, i) { return pct[i] ? z + ' ' + pct[i] + '%' : ''; })
+                .filter(Boolean).join(' · ');
+        }
+        function dayShares(day) {
+            var sum = null;
+            (day.where || []).forEach(function (w) {
+                if (!w) return;
+                sum = sum || w.map(function () { return 0; });
+                w.forEach(function (s, i) { sum[i] += s; });
+            });
+            return shares(sum);
+        }
         function drawDays(d) {
             days = d || null;
             document.getElementById('days').hidden = !days;
             if (!days) return;
+            // Today's split, or yesterday's until there's kiting today.
+            var line = '';
+            for (var r = days.days.length - 1; r >= 0 && !line; r--) {
+                var s = dayShares(days.days[r]);
+                if (s) line = 'Where ' + NAMES[r].toLowerCase() + ': ' + s;
+            }
+            var where = document.getElementById('where');
+            where.textContent = line;
+            where.hidden = !line;
             strip.setAttribute('aria-label', 'The most kites out at once in each ' + Math.round(days.bin / 60) +
                 ' minutes. ' + days.days.map(function (day, r) {
                     var n = most(day.peaks);
@@ -256,6 +292,11 @@
             b.textContent = p ? kites(p) + (p > 1 ? ' at once' : '') : 'none spotted';
             tip.appendChild(b);
             tip.appendChild(document.createTextNode(' · ' + NAMES[r].toLowerCase() + ' ' + clock(at) + '–' + clock(at + days.bin)));
+            var split = p && day.where ? shares(day.where[i]) : '';
+            if (split) {
+                tip.appendChild(document.createElement('br'));
+                tip.appendChild(document.createTextNode(split));
+            }
             tip.hidden = false;
             var W = strip.parentNode.clientWidth, half = tip.offsetWidth / 2;
             tip.style.left = Math.min(Math.max((i + 0.5) * W / bins(), half), W - half) + 'px';

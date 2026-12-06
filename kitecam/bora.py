@@ -77,7 +77,9 @@ def visibility(config_path, app_url=APP_URL):
 
 
 def kite_tracks(tracks_db, since, until):
-    """(started, ended, kite_p, path) of the kite tracks seen between since and until, oldest first."""
+    """(started, ended, kite_p, path) of the kite tracks seen between since
+    and until, oldest first, leaving out ones that stayed put (masts), as
+    notify.kite_tracks does."""
     if not os.path.exists(tracks_db):
         return []
     with closing(sqlite3.connect("file:%s?mode=ro" % tracks_db, uri=True, timeout=10)) as conn:
@@ -87,7 +89,8 @@ def kite_tracks(tracks_db, since, until):
             "SELECT started, ended, kite_p, path FROM tracks"
             " WHERE ended >= ? AND started <= ? AND hits >= ? AND kite_p >= ? ORDER BY started",
             (since, until, notify.MIN_HITS, max(notify.MIN_P, finder.KITE_P))).fetchall()
-    return [(s, e, p, json.loads(path)) for s, e, p, path in rows]
+    tracks = [(s, e, p, json.loads(path)) for s, e, p, path in rows]
+    return [t for t in tracks if finder.moved(t[3]) >= finder.MIN_MOVE_PX]
 
 
 def where(tracks, water_path=WATER_PATH):

@@ -487,6 +487,26 @@ def areas_of(x, y, areas):
     return [a["name"] for a in areas if inside(a["polygon"]) and not any(inside(m) for m in a.get("minus", []))]
 
 
+# Kites travel. Masts on moored yachts sway in a strong wind and the model
+# can be sure they're kites (0.94-1.0 on 2026-12-07), but they stay put. So
+# a track only gets a clip, or counts on the public strip, in ntfy and for
+# Bora, if its centre ranged at least MIN_MOVE_PX across or up and down. On
+# that morning's 118 clips, 10 px dropped 7 (4 still masts, a blob on the
+# skyline, two unclear) and kept both slow kites checked (13 and 21 px).
+# Tracks that hop between neighbouring masts (14-22 px) get through;
+# labelling them is the fix for those. Live boxes don't wait for this.
+MIN_MOVE_PX = 10
+
+
+def moved(path):
+    """How far a track's centre ranged, in full-frame pixels: the larger of
+    its spread across and its spread up and down. path: rows of
+    (time, x, y, w, h, ...), as tracks have them and tracks.db logs them."""
+    xs = [p[1] + p[3] / 2.0 for p in path]
+    ys = [p[2] + p[4] / 2.0 for p in path]
+    return max(max(xs) - min(xs), max(ys) - min(ys))
+
+
 def zone_of(x, zones):
     """Name of the zone containing full-frame x, or None."""
     for z in zones:

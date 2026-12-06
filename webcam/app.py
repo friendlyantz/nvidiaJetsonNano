@@ -113,14 +113,6 @@ CLIP_MIN_HITS = 4
 # Clips stay public for days, so they need more certainty than a live box
 # (finder.KITE_P): a paddleboard at 0.55 made one on the first day.
 CLIP_MIN_P = 0.7
-# A clip's kite must also have moved: its centre ranges at least this far
-# across or up and down. Masts on moored yachts sway in a strong wind and
-# the model can be sure they're kites (0.94-1.0 on 2026-12-07), but they
-# stay put. On that morning's 118 clips, 10 px dropped 7 (4 still masts, a
-# blob on the skyline, two unclear) and kept both slow kites checked (13 and
-# 21 px). Tracks that hop between neighbouring masts (14-22 px) get through;
-# labelling them is the fix for those.
-CLIP_MIN_MOVE_PX = 10
 CLIP_MAX_FRAMES = 10
 CLIP_COLOURS = 64
 # A week, so "Recent kiters" still has something during a flat spell. With
@@ -319,7 +311,7 @@ def detectKites():
                     continue
                 clip = None
                 if (track["hits"] >= CLIP_MIN_HITS and finder.is_kite(track, CLIP_MIN_P) and path_in_view(track)
-                        and track_moved(track) >= CLIP_MIN_MOVE_PX):
+                        and finder.moved(track["path"]) >= finder.MIN_MOVE_PX):  # not a mast
                     clip = save_clip(track, list(views))
                 log_track(db, track, clip, detector.water)
         except Exception:
@@ -459,13 +451,6 @@ def box_in_view(k):
 def path_in_view(track):
     """At least half of a track's sightings are in the public view."""
     return 2 * sum(in_view(p[1] + p[3] / 2.0, p[2] + p[4] / 2.0) for p in track["path"]) >= len(track["path"])
-
-def track_moved(track):
-    """How far a track's centre ranged, in full-sensor pixels: the larger of
-    its spread across and its spread up and down."""
-    xs = [p[1] + p[3] / 2.0 for p in track["path"]]
-    ys = [p[2] + p[4] / 2.0 for p in track["path"]]
-    return max(max(xs) - min(xs), max(ys) - min(ys))
 
 # Detector results are in full-sensor pixels; the view starts at the crop.
 # Each kite is labelled with the model's confidence, just "NN%" (the box
@@ -836,8 +821,12 @@ def kite_days(now):
       start, end: the clock axis both days share, in seconds after midnight,
         on STRIP_BIN_S marks: the earlier first light to the later dusk,
         widened to any kiting outside them
+      zones: the zone names, left to right as in the picture
       days: yesterday then today, each {"from": Unix time of its first bin,
-        "peaks": the most kites out at once in each bin, up to now}"""
+        "peaks": the most kites out at once in each bin, up to now,
+        "where": per bin, the seconds of kite-time in each zone (null if none)}
+    A zone goes by where the kite is, and a kite flies downwind of its
+    rider, so "where" is a rough guide to where people ride."""
     today = midnight(now)
     days = [midnight(today - 12 * 3600), today]
     try:
@@ -845,6 +834,14 @@ def kite_days(now):
     except sqlite3.Error:
         tracks = []  # no tracks.db yet
     tracks = [t for s in notify.sessions(tracks) if len(s) >= notify.MIN_TRACKS for t in s]
+    try:
+        with open(WATER_PATH) as f:
+            water = json.load(f)
+        zones = sorted(water.get("zones", []), key=lambda z: z["from_x"])
+        valid_from = time.mktime(time.strptime(water["valid_from"], "%Y-%m-%d %H:%M:%S"))
+    except (OSError, ValueError, KeyError):
+        zones, valid_from = [], now
+    names = [z["name"] for z in zones]
     spans = [camera_day(d + 12 * 3600) for d in days]
     start = min([clock_s(s[0]) for s in spans] + [clock_s(t[0]) for t in tracks])
     end = max([clock_s(s[1] - 1) + 1 for s in spans] + [clock_s(t[1]) for t in tracks])
@@ -858,10 +855,25 @@ def kite_days(now):
         for b in range(first, first + end - start, STRIP_BIN_S):
             if b > now:
                 break
-            inside = [(max(s, b), min(e, b + STRIP_BIN_S)) for s, e, _ in tracks if s < b + STRIP_BIN_S and e > b]
+            inside = [(max(t[0], b), min(t[1], b + STRIP_BIN_S)) for t in tracks if t[0] < b + STRIP_BIN_S and t[1] > b]
             peaks.append(notify.peak(inside))
-        out.append({"from": first, "peaks": peaks})
-    return {"start": start, "end": end, "bin": STRIP_BIN_S, "days": out}
+        where = [None] * len(peaks)
+        for t in tracks:
+            if t[0] < valid_from:
+                continue  # logged before the camera moved: the zones were elsewhere
+            path = t[3]
+            for i, p in enumerate(path):
+                k = int((p[0] - first) // STRIP_BIN_S)
+                zone = finder.zone_of(p[1] + p[3] / 2.0, zones)
+                if not 0 <= k < len(peaks) or zone is None:
+                    continue
+                if where[k] is None:
+                    where[k] = [0.0] * len(names)
+                # Each sighting stands for the time until the next (capped), as on the Tracks page.
+                where[k][names.index(zone)] += min(path[i + 1][0] - p[0], 2.0) if i + 1 < len(path) else 1.0
+        out.append({"from": first, "peaks": peaks,
+                    "where": [w and [int(round(s)) for s in w] for w in where]})
+    return {"start": start, "end": end, "bin": STRIP_BIN_S, "zones": names, "days": out}
 
 # The newest kite clips and today's strip for the public page. Served as .js
 # because Cloudflare caches by file extension and leaves .json alone; the

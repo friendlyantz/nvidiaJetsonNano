@@ -8,8 +8,9 @@ ntfy.sh's free plan allows 250 messages a day per home IP address, and
 anyone can subscribe to a topic, so this announces kiting sessions, not
 kites:
   - a session is kite tracks (seen in MIN_HITS+ checks, the model at least
-    MIN_P sure: stricter than the public boxes, since few tracks trigger it)
-    with less than SESSION_GAP_S between them;
+    MIN_P sure: stricter than the public boxes, since few tracks trigger it;
+    and moving, see finder.MIN_MOVE_PX) with less than SESSION_GAP_S
+    between them;
   - it's announced once it has MIN_TRACKS such tracks within WINDOW_S, so a
     single sighting the model lets through can't trigger it;
   - during a session, "Getting busy" goes out when at least BUSY_KITES are
@@ -56,13 +57,17 @@ def config(config_path):
 
 
 def kite_tracks(tracks_db, since):
-    """(started, ended, clip) of kite tracks that ended after since, oldest first."""
+    """(started, ended, clip, path) of kite tracks that ended after since,
+    oldest first. Tracks that stayed put (finder.MIN_MOVE_PX) are left out:
+    they're masts."""
     with closing(sqlite3.connect("file:%s?mode=ro" % tracks_db, uri=True, timeout=10)) as conn:
         if "kite_p" not in [r[1] for r in conn.execute("PRAGMA table_info(tracks)")]:
             return []
-        return conn.execute(
-            "SELECT started, ended, clip FROM tracks WHERE ended >= ? AND hits >= ? AND kite_p >= ?"
+        rows = conn.execute(
+            "SELECT started, ended, clip, path FROM tracks WHERE ended >= ? AND hits >= ? AND kite_p >= ?"
             " ORDER BY started", (since, MIN_HITS, max(MIN_P, finder.KITE_P))).fetchall()
+    tracks = [(started, ended, clip, json.loads(path)) for started, ended, clip, path in rows]
+    return [t for t in tracks if finder.moved(t[3]) >= finder.MIN_MOVE_PX]
 
 
 def peak(tracks):
