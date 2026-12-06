@@ -1,10 +1,10 @@
 #!/usr/bin/env python
 """Train the kite crop classifier from the labelling page's crops.
 
-Runs on the laptop (tools in mise.toml here). It reads a copy of the
-Jetson's labels and crops, i.e. kitecam.db and candidates/ from
-/srv/kitecam/data, and writes an ONNX model that the Jetson's OpenCV 4.1.1
-can load with cv2.dnn.
+Runs on the laptop, usually through the mise tasks (mise.toml at the repo
+root: mise run check / train). It reads a copy of the Jetson's labels and
+crops, i.e. kitecam.db and candidates/ from /srv/kitecam/data, and writes an
+ONNX model that the Jetson's OpenCV 4.1.1 can load with cv2.dnn.
 
     python train.py --test-day 2026-12-05   # check on a held-out day, saves nothing
     python train.py                         # final model, all days -> ~/kitecam-data/models/kite.onnx

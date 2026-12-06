@@ -1,36 +1,51 @@
-# Laptop-only tools for training the kite crop classifier. The Jetson only
-# runs the exported model, with its own Python 3.6 and OpenCV.
+# Laptop-only tools for the kite model (kitecam/train). The Jetson only runs
+# the exported model, with its own Python 3.6 and OpenCV. From anywhere in
+# the repo:
 #
 #   mise run retrain           sync + train + deploy (asks before deploying)
 #   mise run check 2026-12-07  how a model trained without that day does on it
 #   mise run rollback          back to the previous live model
 #
-# The Jetson's address goes in mise.local.toml here (not in git); see jetson.sh.
+# The Jetson's address goes in mise.local.toml here (not in git); see
+# kitecam/train/jetson.sh.
 [tools]
 python = "3.14"
 
 [env]
 _.python.venv = { path = ".venv", create = true }
 
+[tasks.setup]
+description = "Install the training packages into .venv"
+sources = ["kitecam/train/requirements.txt"]
+outputs = [".venv/.installed"]
+run = "python -m pip install -q -r kitecam/train/requirements.txt && touch .venv/.installed"
+
 [tasks.sync]
 description = "Copy the latest labels and crops from the Jetson to ~/kitecam-data"
+dir = "{{config_root}}/kitecam/train"
 run = "./jetson.sh sync"
 
 [tasks.check]
 description = "Train without one day and show how the model does on it: mise run check YYYY-MM-DD"
+depends = ["setup"]
+dir = "{{config_root}}/kitecam/train"
 run = "python train.py --test-day"
 
 [tasks.train]
 description = "Train on every labelled day; writes ~/kitecam-data/models/kite.onnx"
+depends = ["setup"]
+dir = "{{config_root}}/kitecam/train"
 run = "python train.py"
 
 [tasks.deploy]
 description = "Make the trained model live on the Jetson (and the public page)"
 confirm = "Put the new model live on the public page?"
+dir = "{{config_root}}/kitecam/train"
 run = "./jetson.sh deploy"
 
 [tasks.rollback]
 description = "Go back to the previous live model"
+dir = "{{config_root}}/kitecam/train"
 run = "./jetson.sh rollback"
 
 [tasks.retrain]

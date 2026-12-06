@@ -308,13 +308,28 @@ def save_clip(track, views):
     print("kite clip %s (%d frames, %d KB)" % (name, len(images), os.path.getsize(full) // 1024), flush=True)
     return name
 
+def draw_label(view, text, x, y, colour, scale=0.6):
+    """Text with a dark outline so it reads on bright sky and water. (x, y) is
+    its bottom-left corner, nudged to stay inside the view."""
+    (w, h), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 2)
+    x, y = min(max(x, 2), view.shape[1] - w - 2), max(y, h + 2)
+    cv2.putText(view, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), 4, cv2.LINE_AA)
+    cv2.putText(view, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, colour, 2, cv2.LINE_AA)
+
+def percent(p):
+    # Never "100%": it's the model's confidence, not a certainty.
+    return "%d%%" % min(99, int(round(100 * p)))
+
 # Detector results are in full-sensor pixels; the view starts at the crop.
-# No text on the public box; /preview adds the model's P(kite).
+# Each kite is labelled with the model's confidence ("kite" alone without a
+# model), on the public view and /preview alike.
 def draw_kites(view, kites):
     ox, oy, pad = CROP_W.start, CROP_H.start, 10
     for k in kites:
         x, y = int(k["x"]) - ox, int(k["y"]) - oy
         cv2.rectangle(view, (x - pad, y - pad), (x + k["w"] + pad, y + k["h"] + pad), (0, 255, 0), 2)
+        draw_label(view, "kite" if k.get("p") is None else "kite " + percent(k["p"]),
+                   x - pad, y - pad - 5, (0, 255, 0))
 
 def draw_live(view, state):
     # Preview extras: the search area and the maybes, then the kites.
@@ -337,15 +352,14 @@ def draw_live(view, state):
             cv2.polylines(view, [pts], True, (233, 133, 144), 1, cv2.LINE_AA)
             cv2.putText(view, a["name"], (int(pts[:, 0].min()) + 4, int(pts[:, 1].max()) + 14),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.45, (233, 133, 144), 1, cv2.LINE_AA)
+    # Maybes (yellow) with the model's confidence under the box; they stay
+    # off the public view.
     for k in state["maybe"]:
         x, y = int(k["x"]) - ox, int(k["y"]) - oy
         cv2.rectangle(view, (x - pad, y - pad), (x + k["w"] + pad, y + k["h"] + pad), (0, 215, 255), 1)
-    draw_kites(view, state["kites"])
-    # The model's P(kite) under each box (green kites, yellow maybes).
-    for k, colour in [(k, (0, 255, 0)) for k in state["kites"]] + [(k, (0, 215, 255)) for k in state["maybe"]]:
         if k.get("p") is not None:
-            cv2.putText(view, "%.2f" % k["p"], (int(k["x"]) - ox - pad, int(k["y"]) - oy + k["h"] + pad + 14),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, colour, 1, cv2.LINE_AA)
+            draw_label(view, percent(k["p"]), x - pad, y + k["h"] + pad + 16, (0, 215, 255), 0.45)
+    draw_kites(view, state["kites"])
 
 def crop(frame):
     # Copy so the text drawn on the public view never touches the raw frame.

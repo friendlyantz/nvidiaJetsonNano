@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Laptop <-> Jetson for the kite model; run through the mise tasks here.
-# The Jetson's address goes in mise.local.toml next to this file (not in git,
+# Laptop <-> Jetson for the kite model; run through the mise tasks (mise.toml
+# at the repo root).
+# The Jetson's address goes in mise.local.toml at the repo root (not in git,
 # the repo is public):
 #
 #   [env]
 #   KITECAM_HOST = "user@address"
 #   KITECAM_SSH_OPTS = ""   # optional extra ssh options
 set -euo pipefail
-: "${KITECAM_HOST:?Set KITECAM_HOST (user@address of the Jetson) in kitecam/train/mise.local.toml}"
+: "${KITECAM_HOST:?Set KITECAM_HOST (user@address of the Jetson) in mise.local.toml at the repo root}"
 DATA="${KITECAM_DATA:-$HOME/kitecam-data}"
 read -r -a OPTS <<< "${KITECAM_SSH_OPTS:-}"
 ssh_jetson() { ssh ${OPTS[@]+"${OPTS[@]}"} "$KITECAM_HOST" "$@"; }
