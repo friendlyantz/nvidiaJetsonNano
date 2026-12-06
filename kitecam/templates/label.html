@@ -32,6 +32,8 @@
         .tile.unsure .tag { display: block; background: var(--unsure); }
         .tile.rider .tag { display: block; background: var(--rider); }
         .tile.wing .tag { display: block; background: var(--wing); }
+        .tile .p { position: absolute; right: 8px; top: 8px; font-size: 0.75em; padding: 1px 5px;
+                   border-radius: 4px; background: rgba(0, 0, 0, 0.65); color: var(--text); }
         .bar { position: sticky; bottom: 0; background: var(--bg); padding: 10px 0;
                display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
         button.save { font-size: 1.05em; font-weight: 600; padding: 0.6em 1.2em; border: 0;
@@ -63,6 +65,8 @@
         foiler's kite is a kite.
         Save marks everything else on the page as not a kite.
         The small inset is the same spot a minute earlier. "where" shows a wider view.
+        The ones the model is least sure about come first; the corner number is its guess that
+        it's a kite.
         <a class="nav" href="/?review=1">Review ones marked not kite</a> ·
         <a class="nav" href="/area.jpg" target="_blank" rel="noopener">Show search area</a> ·
         <a class="nav" href="/tracks">Tracks</a>
@@ -74,6 +78,7 @@
         {% for c in todo %}
         <div class="tile" data-id="{{ c['id'] }}">
             <span class="tag"></span>
+            {% if not review and c['kite_p'] is not none %}<span class="p" title="the model's P(kite)">{{ (c['kite_p'] * 100) | round | int }}%</span>{% endif %}
             <img class="now" src="/crop/{{ c['id'] }}.png" alt="candidate {{ c['id'] }}">
             <img class="prev" src="/crop/{{ c['id'] }}.png?prev=1" alt="a minute earlier">
             <div class="meta">

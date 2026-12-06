@@ -5,6 +5,8 @@ A background thread runs the finder on each new sample frame that
 webcam/app.py saves, keeps a small crop of every candidate and lists them in a
 SQLite database. The page shows the crops: tap the kites, save, and everything
 else on the page counts as not a kite. Those labels train the kite model.
+Once a model is live, it scores each unlabelled crop and the page shows the
+ones it is least sure about first: those labels teach it the most.
 
 It never touches the camera, so it can be restarted at any time.
 """
@@ -38,6 +40,9 @@ DB_PATH = os.path.join(DATA_DIR, "kitecam.db")
 WATER_PATH = os.path.join(HERE, "water.json")
 PORT = int(os.environ.get("KITECAM_LABELER_PORT", "5001"))
 SCAN_EVERY_S = 20
+# Unlabelled crops scored per model call; a short rest between calls keeps
+# the rescoring after a new model off the live detector's back.
+SCORE_BATCH = 64
 # To tell what's new, the previous sample must be about a minute old.
 MAX_GAP_S = 150
 PAGE_SIZE = 48
@@ -96,7 +101,9 @@ CREATE TABLE IF NOT EXISTS candidates (
     crop TEXT NOT NULL,
     prev_crop TEXT NOT NULL,
     label INTEGER,
-    labelled_at TEXT
+    labelled_at TEXT,
+    kite_p REAL,    -- the model's P(kite), for unlabelled crops; NULL without a model
+    p_model INTEGER -- st_mtime_ns of the model file that gave kite_p
 );
 CREATE INDEX IF NOT EXISTS candidates_todo ON candidates (label, busy, taken);
 """
@@ -109,6 +116,15 @@ def connect():
     conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def migrate(conn):
+    """Columns added since the table was first made."""
+    have = [r[1] for r in conn.execute("PRAGMA table_info(candidates)")]
+    for name, kind in (("kite_p", "REAL"), ("p_model", "INTEGER")):
+        if name not in have:
+            conn.execute("ALTER TABLE candidates ADD COLUMN %s %s" % (name, kind))
+    conn.commit()
 
 
 def now_text():
@@ -128,6 +144,8 @@ class Scanner:
     def __init__(self):
         self.water = None
         self.water_mtime = None
+        self.model = None
+        self.model_mtime = None
 
     def load_water(self):
         # Reloaded when water.json changes, e.g. after the camera moves.
@@ -136,6 +154,43 @@ class Scanner:
             self.water = finder.Water(WATER_PATH)
             self.water_mtime = mtime
             print("water area loaded, valid from %s" % self.water.valid_from, flush=True)
+
+    def load_model(self):
+        # The live detector's model, reloaded when a new one is deployed.
+        try:
+            mtime = os.stat(finder.MODEL_PATH).st_mtime_ns
+        except OSError:
+            mtime = None
+        if mtime != self.model_mtime:
+            self.model_mtime = mtime
+            self.model = finder.KiteModel.load(finder.MODEL_PATH) if mtime else None
+            print("labelling order: %s" % ("model, least sure first" if self.model else "no model"), flush=True)
+
+    def score(self):
+        """P(kite) for unlabelled crops the current model hasn't scored yet:
+        new ones, and all of them again after a new model is deployed."""
+        self.load_model()
+        if self.model is None:
+            return
+        while True:
+            with closing(connect()) as conn:
+                rows = conn.execute(
+                    "SELECT id, crop FROM candidates WHERE label IS NULL"
+                    " AND (p_model IS NULL OR p_model != ?) LIMIT ?",
+                    (self.model_mtime, SCORE_BATCH)).fetchall()
+            if not rows:
+                return
+            crops = [cv2.imread(r["crop"]) for r in rows]
+            ok = [i for i, c in enumerate(crops) if c is not None and c.shape[:2] == (finder.CROP, finder.CROP)]
+            ps = [None] * len(rows)
+            if ok:
+                for i, p in zip(ok, self.model.p_kite([crops[i] for i in ok])):
+                    ps[i] = round(p, 4)
+            with db_lock, closing(connect()) as conn:
+                conn.executemany("UPDATE candidates SET kite_p = ?, p_model = ? WHERE id = ?",
+                                 [(p, self.model_mtime, r["id"]) for p, r in zip(ps, rows)])
+                conn.commit()
+            time.sleep(0.5)
 
     def scan(self):
         self.load_water()
@@ -195,6 +250,7 @@ def scan_forever():
     while True:
         try:
             scanner.scan()
+            scanner.score()
         except Exception:
             traceback.print_exc()
         time.sleep(SCAN_EVERY_S)
@@ -289,10 +345,13 @@ def index():
                 " ORDER BY score DESC, taken DESC LIMIT ? OFFSET ?",
                 (NOT_KITE, PAGE_SIZE, page * PAGE_SIZE)).fetchall()
         else:
-            # Quiet spots first, newest first: that's where kites show up.
+            # The ones the model is least sure about first (P nearest 0.5):
+            # their labels teach it the most. Without a model, or for crops
+            # it hasn't scored yet: quiet spots first, newest first.
             todo = conn.execute(
-                "SELECT id, taken, score, busy FROM candidates WHERE label IS NULL"
-                " ORDER BY busy, taken DESC, score DESC LIMIT ?", (PAGE_SIZE,)).fetchall()
+                "SELECT id, taken, score, busy, kite_p FROM candidates WHERE label IS NULL"
+                " ORDER BY kite_p IS NULL, ABS(kite_p - 0.5), busy, taken DESC, score DESC LIMIT ?",
+                (PAGE_SIZE,)).fetchall()
         counts = {row[0]: row[1] for row in conn.execute(
             "SELECT IFNULL(label, -1), COUNT(*) FROM candidates GROUP BY label")}
         days = conn.execute(
@@ -592,6 +651,7 @@ if __name__ == "__main__":
     os.makedirs(CROPS_DIR, exist_ok=True)
     with closing(connect()) as conn:
         conn.executescript(SCHEMA)
+        migrate(conn)
     scanner_thread = threading.Thread(target=scan_forever, daemon=True)
     scanner_thread.start()
     threading.Thread(target=poll_wind_forever, daemon=True).start()

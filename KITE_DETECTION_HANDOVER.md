@@ -52,7 +52,7 @@ Only these paths answer through the tunnel (`PUBLIC_PATHS` / `PUBLIC_CLIP` in `a
 | `:5000/stream` | full-rate MJPEG of the public view (focusing, testing) |
 | `:5000/preview` | public view about once a second with green (confirmed) and yellow (maybe, or turned down by the model) boxes, each with the model's P(kite); search area, zones, areas, status and latest station wind |
 | `:5000/tracks.json` | latest 50 tracks summarised |
-| `:5001/` | labelling page: tap kite / rider / wing / unsure, Save = rest not kite; review mode ("not kite", sorted by score); per-day "nobody kiting" button; **Show search area** (`/area.jpg`) |
+| `:5001/` | labelling page: tap kite / rider / wing / unsure, Save = rest not kite; the crops the live model is least sure about come first (P nearest 0.5, shown on each crop; rescored after each deploy); review mode ("not kite", sorted by score); per-day "nobody kiting" button; **Show search area** (`/area.jpg`) |
 | `:5001/tracks` | Tracks page: day map of tracks coloured by station wind, kites per 10 min stacked by zone, wind chart on the same time axis, tables |
 
 ## 6. Data pipeline (files under `/srv/kitecam/`)
@@ -105,7 +105,7 @@ Only these paths answer through the tunnel (`PUBLIC_PATHS` / `PUBLIC_CLIP` in `a
 ## 11. Next steps
 
 1. Keep labelling on different days, light and wind (including wings).
-2. Kite model v1 is live (§6). After the next windy day: label its kites, `mise run sync`, then `mise run check <that day>` to see how it does on a day it hasn't seen, then `mise run retrain`; also check the turned-down tracks (`kite_p` < 0.5) for real kites. Still to do: sort the labelling page by the model's probability. A longer lens is still the biggest possible gain (the mount is M12; a 4 mm, 8 MP lens with a 650 nm IR-cut filter, such as the WGWK-6330-A1, would make kites about 2.5× bigger), but the order was cancelled on 2026-12-06. If it's ever swapped: redo everything in pixels (water area, zones, areas, crop, detector sizes) and relabel a few hundred kites; the old model helps sort them.
+2. Kite model v1 is live (§6). After the next windy day: label its kites, `mise run sync`, then `mise run check <that day>` to see how it does on a day it hasn't seen, then `mise run retrain`; also check the turned-down tracks (`kite_p` < 0.5) for real kites. A longer lens is still the biggest possible gain (the mount is M12; a 4 mm, 8 MP lens with a 650 nm IR-cut filter, such as the WGWK-6330-A1, would make kites about 2.5× bigger), but the order was cancelled on 2026-12-06. If it's ever swapped: redo everything in pixels (water area, zones, areas, crop, detector sizes) and relabel a few hundred kites; the old model helps sort them.
 3. Spot conditions: 10-minute measurements (kites per zone, share in areas, sideways speed, jumps) feed rules that show a status with its evidence, plus "what's it like now" feedback buttons on `/preview`. Tune against the feedback and station wind, then make it public, without BOM data unless permitted. Check jumps on a recording first (maybe 2 Hz tracking). The user's knowledge of the spot:
    - kites slow and staying on the right = launching or waiting for wind;
    - riding the middle or reaching the pier = freeriding;
