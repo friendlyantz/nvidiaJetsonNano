@@ -43,6 +43,11 @@ RECENT_EVERY_S = 30
 # the page in the dashboard; it doesn't cache HTML on its own).
 PAGE_MAX_AGE_S = 30
 
+# The camera sleeps overnight (local time; nobody kites earlier or later)
+# while the server keeps running, so the page stays up with the last
+# picture, marked as sleeping, and the recent kite clips.
+CAMERA_ON_HOUR, CAMERA_OFF_HOUR = 7, 21
+
 
 # GStreamer Pipeline to access the Raspberry Pi camera
 # Full sensor (mode 0) at ~2 fps: small, distant kites need every pixel, and
@@ -142,18 +147,73 @@ def open_tracks_db():
 # Create the Flask object for the application
 app = Flask(__name__)
 
+def camera_hours():
+    return CAMERA_ON_HOUR <= datetime.datetime.now().hour < CAMERA_OFF_HOUR
+
 def captureFrames():
+    """Run the camera during camera_hours, sleep outside them, until stopped."""
+    while not stop_requested.is_set():
+        if not camera_hours():
+            publish_frame(sleeping_view())
+            print("camera sleeping until %02d:00" % CAMERA_ON_HOUR, flush=True)
+            while not camera_hours() and not stop_requested.wait(30):
+                pass
+            continue
+        try:
+            frames = runCamera()
+        except Exception:
+            traceback.print_exc()
+            frames = 0
+        if not stop_requested.is_set() and camera_hours():
+            # The camera stopped or never started (frames == 0, e.g. a stuck
+            # nvargus-daemon): try again in a minute rather than in a loop.
+            print("camera stopped after %d frames, retrying in 60 s" % frames, flush=True)
+            stop_requested.wait(60)
+
+def sleeping_view():
+    """The last daylight view, dimmed (its timestamp says when it was taken),
+    with a note; plain black if there's none yet."""
+    if latest_view is not None:
+        view = (latest_view * 0.4).astype(np.uint8)
+    else:
+        view = np.zeros((CROP_H.stop - CROP_H.start, CROP_W.stop - CROP_W.start, 3), np.uint8)
+    text = "Camera sleeping until %02d:00" % CAMERA_ON_HOUR
+    fnt = cv2.FONT_HERSHEY_DUPLEX
+    (w, h), _ = cv2.getTextSize(text, fnt, 1.4, 2)
+    org = ((view.shape[1] - w) // 2, (view.shape[0] + h) // 2)
+    cv2.putText(view, text, org, fnt, 1.4, (0, 0, 0), 6, cv2.LINE_AA)
+    cv2.putText(view, text, org, fnt, 1.4, (255, 255, 255), 2, cv2.LINE_AA)
+    return view
+
+def runCamera():
+    """Open the camera and publish frames until camera_hours end, a stop is
+    requested or the camera fails; always release it. Returns frames read."""
     global latest_raw, latest_view, camera_started
     # Video capturing from OpenCV
     video_capture = cv2.VideoCapture(GSTREAMER_PIPELINE, cv2.CAP_GSTREAMER)
+    frames = 0
+    try:
+        frames = cameraLoop(video_capture)
+    finally:
+        # Releasing matters: a process that dies holding the camera leaves
+        # nvargus-daemon stuck ("Failed to create CameraProvider").
+        video_capture.release()
+        latest_raw = None      # the detector waits for new frames...
+        camera_started = None  # ...and for auto-exposure to settle again
+        print("camera released", flush=True)
+    return frames
 
+def cameraLoop(video_capture):
+    global latest_raw, latest_view, camera_started
+    frames = 0
     # First sample after one interval: frames are washed out for about a
     # minute after start while auto-exposure settles.
     last_sample = time.time()
-    while video_capture.isOpened() and not stop_requested.is_set():
+    while video_capture.isOpened() and not stop_requested.is_set() and camera_hours():
         return_key, raw = video_capture.read()
         if not return_key:
             break
+        frames += 1
         if camera_started is None:
             camera_started = time.time()
         latest_raw = raw
@@ -178,9 +238,7 @@ def captureFrames():
         key = cv2.waitKey(30) & 0xff
         if key == 27:
             break
-
-    video_capture.release()
-    print("camera released", flush=True)
+    return frames
 
 
 def detectKites():
@@ -194,8 +252,14 @@ def detectKites():
         if time.time() - pruned >= CLIP_PRUNE_EVERY_S:
             pruned = time.time()
             prune_clips(pruned)
-        raw, view = latest_raw, latest_view
-        if raw is None or time.time() - camera_started < LIVE_SETTLE_S:
+        raw, view, started = latest_raw, latest_view, camera_started
+        if raw is None:
+            # Camera asleep (or starting): start afresh when it's back, so
+            # the morning is never compared with last night's frames.
+            detector = None
+            views.clear()
+            continue
+        if started is None or time.time() - started < LIVE_SETTLE_S:
             continue
         if not sun.is_daylight(CONFIG_PATH):
             # Paused after sunset. Start a fresh detector at first light, so
@@ -675,8 +739,8 @@ if __name__ == '__main__':
     # check never holds up the camera or the public view.
     threading.Thread(target=detectKites, daemon=True).start()
 
-    # systemctl stop (also the 21:00 cron) sends SIGTERM. Let the capture
-    # thread release the camera first: if the process dies holding it,
+    # systemctl stop sends SIGTERM. Let the capture thread release the
+    # camera first: if the process dies holding it,
     # nvargus-daemon can get stuck and the next start fails with
     # "Failed to create CameraProvider".
     def shutdown(signum, _frame):
