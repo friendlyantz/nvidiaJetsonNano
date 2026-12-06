@@ -123,6 +123,10 @@ clips_lock = threading.Lock()
 # have kite_p NULL. area is the water.json valid_from the coordinates belong
 # to. A few KB per track.
 TRACKS_DB = os.environ.get("KITECAM_TRACKS_DB", "/srv/kitecam/data/tracks.db")
+# Tracks the model gives less than this aren't logged. The live finder (what
+# changed) makes about 90 tracks a minute, 98% of them under 0.2: glare,
+# palms, waves, nothing worth checking for missed kites.
+LOG_MIN_P = 0.2
 # Latest wind from the nearby station, saved by the labelling service.
 WIND_DB = os.environ.get("KITECAM_WIND_DB", "/srv/kitecam/data/wind.db")
 wind_cache = {"read": 0.0, "value": None}
@@ -285,7 +289,8 @@ def detectKites():
                           "maybe": detector.maybe(), "area": detector.water.polygon,
                           "zones": detector.water.zones, "areas": detector.water.areas}
             for track in detector.ended:
-                if track["hits"] < 2:
+                p = finder.track_p(track)
+                if track["hits"] < 2 or (p is not None and p < LOG_MIN_P):
                     continue
                 clip = None
                 if track["hits"] >= CLIP_MIN_HITS and finder.is_kite(track, CLIP_MIN_P) and path_in_view(track):
