@@ -1,7 +1,38 @@
 # Laptop-only tools for training the kite crop classifier. The Jetson only
 # runs the exported model, with its own Python 3.6 and OpenCV.
+#
+#   mise run retrain           sync + train + deploy (asks before deploying)
+#   mise run check 2026-12-07  how a model trained without that day does on it
+#   mise run rollback          back to the previous live model
+#
+# The Jetson's address goes in mise.local.toml here (not in git); see jetson.sh.
 [tools]
 python = "3.14"
 
 [env]
 _.python.venv = { path = ".venv", create = true }
+
+[tasks.sync]
+description = "Copy the latest labels and crops from the Jetson to ~/kitecam-data"
+run = "./jetson.sh sync"
+
+[tasks.check]
+description = "Train without one day and show how the model does on it: mise run check YYYY-MM-DD"
+run = "python train.py --test-day"
+
+[tasks.train]
+description = "Train on every labelled day; writes ~/kitecam-data/models/kite.onnx"
+run = "python train.py"
+
+[tasks.deploy]
+description = "Make the trained model live on the Jetson (and the public page)"
+confirm = "Put the new model live on the public page?"
+run = "./jetson.sh deploy"
+
+[tasks.rollback]
+description = "Go back to the previous live model"
+run = "./jetson.sh rollback"
+
+[tasks.retrain]
+description = "Sync, train on everything, then deploy"
+run = ["mise run sync", "mise run train", "mise run deploy"]
