@@ -97,7 +97,7 @@
 
     <script>
         var DAY = {{ day|tojson }};
-        var ZONE_COLOURS = ['#3987e5', '#d95926', '#199e70'];   // pier, middle, beach (left to right)
+        var ZONE_COLOURS = ['#3987e5', '#d95926', '#199e70'];   // pier, middle, shore (left to right)
         var NS = 'http://www.w3.org/2000/svg';
         var M = { l: 40, r: 64, t: 12, b: 24 };
         var W = 1000;
@@ -156,7 +156,7 @@
             var sc = frame(svg, H, ymax, tickList(ymax), d);
             var bw = sc.x(d.bin_s) - sc.x(0) - 2;   // 2px surface gap between bars
             d.bins.forEach(function (b, i) {
-                var base = sc.y(0), order = d.zones.map(function (z, zi) { return zi; }).reverse();  // beach at the bottom
+                var base = sc.y(0), order = d.zones.map(function (z, zi) { return zi; }).reverse();  // shore at the bottom
                 var drawn = order.filter(function (zi) { return b.zones[d.zones[zi]] > 0; });
                 drawn.forEach(function (zi, k) {
                     var h = b.zones[d.zones[zi]] / ymax * (H - M.t - M.b);
