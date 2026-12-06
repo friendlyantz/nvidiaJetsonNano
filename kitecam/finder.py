@@ -130,10 +130,11 @@ def find(frame, prev, water):
     return found
 
 
-def candidates(now, before, water):
+def candidates(now, before, water, max_side=MAX_SIDE):
     """Blobs that stand out in now (a standout map of water.region) where
     nothing stood out before (a was_there mask from an earlier frame), so
-    buoys, moored boats and bits of shore drop out. Best first."""
+    buoys, moored boats and bits of shore drop out. Best first. Blobs longer
+    than max_side pixels are left out before the best are picked."""
     hits = ((now >= 1) & water.inside).astype(np.uint8)
     # Join the parts of one kite (e.g. yellow and black panels) into one blob.
     hits = cv2.morphologyEx(hits, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
@@ -142,7 +143,7 @@ def candidates(now, before, water):
     found = []
     for i in range(1, n):
         x, y, w, h, area = (int(v) for v in stats[i])
-        if not (MIN_AREA <= area <= MAX_AREA and MIN_SIDE <= min(w, h) and max(w, h) <= MAX_SIDE):
+        if not (MIN_AREA <= area <= MAX_AREA and MIN_SIDE <= min(w, h) and max(w, h) <= max_side):
             continue
         blob = labels[y:y + h, x:x + w] == i
         if before[y:y + h, x:x + w][blob].mean() > 0.5:
@@ -155,7 +156,10 @@ def candidates(now, before, water):
 
 # The live rule: what a candidate needs before the model looks at it. How
 # much it stands out (score), its size in pixels (area) and its longer side.
-LIVE_MIN_SCORE, LIVE_MIN_AREA, LIVE_MIN_LONG = 4.0, 6, 4
+LIVE_MIN_SCORE, LIVE_MIN_AREA, LIVE_MIN_LONG = 2.0, 4, 3
+# No kite seen so far is longer than about 10 px; longer blobs are shimmer
+# along the far shore, which the model mistakes for kites.
+LIVE_MAX_LONG = 15
 
 
 class LiveDetector:
@@ -184,13 +188,22 @@ class LiveDetector:
     more faint kites, and a 3-minute boat recording gained only a box lasting
     a second or two. Score 3 found more faint kites but boxed a blob on the
     sandbar for 5% of the boat recording.
+
+    The same evening far-side kites were out, mostly white ones flying
+    against the far shore, whose dark edges score only 3-4. Loosened again to
+    score 2, area 4, long side 3-15: replaying a 4-minute recording of them
+    (2026-12-06 16:42), kites were boxed 11% of the time instead of 1%; the
+    4 Dec recording 53% (from 51%), the boat recording 3% (from 1%, a blob on
+    the sandbar line, no clips). Without the 15 px cap, shimmer along the far
+    shore got boxed too. With no score limit at all, boats were boxed 11% of
+    the time for no more kites.
     """
 
     def __init__(self, water_path, min_score=LIVE_MIN_SCORE, compare_s=15, min_area=LIVE_MIN_AREA,
-                 min_long=LIVE_MIN_LONG, match_px=40, model_path=None):
+                 min_long=LIVE_MIN_LONG, max_long=LIVE_MAX_LONG, match_px=40, model_path=None):
         self.water_path = water_path
         self.min_score, self.compare_s, self.match_px = min_score, compare_s, match_px
-        self.min_area, self.min_long = min_area, min_long
+        self.min_area, self.min_long, self.max_long = min_area, min_long, max_long
         self.water, self.water_mtime = None, None
         self.model_path, self.model, self.model_mtime = model_path, None, None
         self.history = collections.deque()   # (time, was_there mask)
@@ -227,7 +240,7 @@ class LiveDetector:
         if before is None:
             return False
 
-        strong = [c for c in candidates(current, before, self.water)
+        strong = [c for c in candidates(current, before, self.water, self.max_long)
                   if c["score"] >= self.min_score and c["area"] >= self.min_area
                   and max(c["w"], c["h"]) >= self.min_long]
         if self.model is not None and strong:

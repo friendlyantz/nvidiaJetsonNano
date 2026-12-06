@@ -42,10 +42,12 @@ CLIP_MIN_HITS, CLIP_MIN_P = 4, 0.7  # as in webcam/app.py
 # (finder.KITE_P); clips keep their own.
 SETTINGS = [
     ("live", dict(min_score=finder.LIVE_MIN_SCORE, min_area=finder.LIVE_MIN_AREA,
-                  min_long=finder.LIVE_MIN_LONG)),
-    ("old 5/10/5", dict(min_score=5.0, min_area=10, min_long=5)),
-    ("score 3/6/4", dict(min_score=3.0, min_area=6, min_long=4)),
-    ("score 3/6/4, P 0.7", dict(min_score=3.0, min_area=6, min_long=4, kite_p=0.7)),
+                  min_long=finder.LIVE_MIN_LONG, max_long=finder.LIVE_MAX_LONG)),
+    ("before: 4/6/4", dict(min_score=4.0, min_area=6, min_long=4, max_long=50)),
+    ("no length cap", dict(min_score=finder.LIVE_MIN_SCORE, min_area=finder.LIVE_MIN_AREA,
+                           min_long=finder.LIVE_MIN_LONG, max_long=50)),
+    ("live, P 0.7", dict(min_score=finder.LIVE_MIN_SCORE, min_area=finder.LIVE_MIN_AREA,
+                         min_long=finder.LIVE_MIN_LONG, max_long=finder.LIVE_MAX_LONG, kite_p=0.7)),
 ]
 
 
