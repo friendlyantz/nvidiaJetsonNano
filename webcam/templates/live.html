@@ -63,8 +63,6 @@
         #costs td { padding: 6px 0; vertical-align: top; color: #ddd; border-top: 1px solid #222; }
         #costs td small { display: block; color: #777; }
         #costs td.n { text-align: right; padding-left: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-        #costs p { margin: 8px 0 0; font-size: 1em; font-variant-numeric: tabular-nums; }
-        #costs p b { color: #ddd; font-weight: 600; }
         #costs .sub { color: #777; font-weight: 400; }
     </style>
 </head>
@@ -90,8 +88,6 @@
             <tr><td>Engineering and training<small>beer hours: building it and hand-labelling tens of thousands of images regularly</small></td>
                 <td class="n"><span id="beers"></span><span class="sub" id="beerssub"></span> 🍺</td></tr>
         </table>
-        <p>Spent so far <b>A$<span id="spent"></span><span class="sub" id="spentsub"></span></b></p>
-        <p>Your visit so far <b><span id="visit"></span>¢</b> of electricity</p>
     </details>
     <section id="days" hidden>
         <h2>Kites out</h2>
@@ -338,13 +334,12 @@
 
         // Running costs: the electricity ticks up in fractions of a cent, and
         // the beers for upkeep in fractions of a beer, while the section is open.
-        var KIT_AUD = {{ kit_aud }};
         var AUD_PER_MS = ({{ watts_low }} + {{ watts_high }}) / 2 / 1000 * {{ aud_per_kwh }} / 3600000;
         var PAST_MS = {{ past_days }} * 86400000;     // the earlier runs, in 2024–25
         var SINCE = new Date(2026, 11, 6).getTime();  // on day and night since then
         var BEERS = {{ hours * beers_per_hour }};
         var BEERS_PER_MS = {{ upkeep_min }} / 60 * {{ beers_per_hour }} / 86400000;
-        var opened = Date.now(), ticker = null;
+        var ticker = null;
         var costs = document.getElementById('costs');
         // Two decimals in full, then the rest faint.
         function digits(id, value, places) {
@@ -355,9 +350,7 @@
         function tick() {
             var now = Date.now(), power = (PAST_MS + now - SINCE) * AUD_PER_MS;
             digits('power', power, 7);
-            digits('spent', KIT_AUD + power, 7);
             digits('beers', BEERS + (now - SINCE) * BEERS_PER_MS, 6);
-            document.getElementById('visit').textContent = ((now - opened) * AUD_PER_MS * 100).toFixed(6);
         }
         function ticking() {
             clearInterval(ticker);
