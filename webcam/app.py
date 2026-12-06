@@ -57,13 +57,18 @@ flip=0
 GSTREAMER_PIPELINE = ('nvarguscamerasrc sensor-mode=0 ! video/x-raw(memory:NVMM), width=%d, height=%d, format=(string)NV12, framerate=2/1 ! nvvidconv flip-method=%d ! video/x-raw, format=(string)BGRx ! videoconvert ! video/x-raw, format=(string)BGR ! appsink wait-on-eos=false max-buffers=1 drop=True'
     % (CAPTURE_W, CAPTURE_H, flip))
 
-# Public view in full-sensor pixels (1230x365): the bay as seen through the
-# window, from just left of the pier's end to the chimney on the right. The
-# bottom stops above the neighbour's rooftop terrace (people sit there); the
-# extra sky at the top keeps the text overlays off the water.
+# Public view in full-sensor pixels (1360x365): the bay as seen through the
+# window, from just left of the pier's end, past the chimneys, to where the
+# neighbour's balcony slab starts on the right (nothing of the balcony
+# shows). The bottom stops above the neighbour's rooftop terrace (people sit
+# there); the extra sky at the top keeps the text overlays off the water.
 # Redo after moving the camera.
 CROP_H = slice(960, 1325)
-CROP_W = slice(520, 1750)
+CROP_W = slice(520, 1880)
+# Blurred in the public view (full-sensor x0, y0, x1, y1): right of the
+# chimneys, below the roofline, where the neighbour's terrace heaters and
+# building are. The beach and water above it stay sharp.
+PRIVATE = [(1750, 1160, 1880, 1325)]
 
 # Clean frames (no overlays) for the labelling service, once a minute. They
 # stay on the Jetson: not public and not in git. Only a band around the water
@@ -449,7 +454,14 @@ def draw_live(view, state):
 
 def crop(frame):
     # Copy so the text drawn on the public view never touches the raw frame.
-    return frame[CROP_H, CROP_W].copy()
+    view = frame[CROP_H, CROP_W].copy()
+    for x0, y0, x1, y1 in PRIVATE:
+        x0, x1 = max(x0, CROP_W.start) - CROP_W.start, min(x1, CROP_W.stop) - CROP_W.start
+        y0, y1 = max(y0, CROP_H.start) - CROP_H.start, min(y1, CROP_H.stop) - CROP_H.start
+        if x1 > x0 and y1 > y0:
+            # Heavy enough that nobody is recognisable, even standing up.
+            view[y0:y1, x0:x1] = cv2.blur(view[y0:y1, x0:x1], (45, 45))
+    return view
 
 def save_sample(raw):
     global last_full_sample
