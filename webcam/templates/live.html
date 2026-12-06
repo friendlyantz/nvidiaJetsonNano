@@ -153,48 +153,51 @@
 
         // Phones: the picture larger and scrolling sideways (.view above).
         // centre is the part of the picture in the middle of the screen, kept
-        // when switching views or turning the phone.
-        var view = document.getElementById('view'), bar = document.getElementById('bar');
-        var thumb = document.getElementById('thumb'), hint = document.getElementById('hint');
-        var narrow = window.matchMedia('(max-width: 760px)'), centre = 0.5;
-        function showBar() {
-            var w = view.scrollWidth;
-            thumb.style.left = view.scrollLeft / w * 100 + '%';
-            thumb.style.width = view.clientWidth / w * 100 + '%';
-        }
-        function goTo(c) {
-            centre = c;
-            view.scrollLeft = c * view.scrollWidth - view.clientWidth / 2;
-            showBar();
-        }
-        function setZoom(on) {
-            view.classList.toggle('zoom', on);
-            hint.textContent = on ? 'Drag to look around · tap for the whole view' : 'Tap the picture to zoom in';
+        // when switching views or turning the phone. In its own scope: the
+        // Kites out strip below has a bar() of its own.
+        (function () {
+            var view = document.getElementById('view'), bar = document.getElementById('bar');
+            var thumb = document.getElementById('thumb'), hint = document.getElementById('hint');
+            var narrow = window.matchMedia('(max-width: 760px)'), centre = 0.5;
+            function showBar() {
+                var w = view.scrollWidth;
+                thumb.style.left = view.scrollLeft / w * 100 + '%';
+                thumb.style.width = view.clientWidth / w * 100 + '%';
+            }
+            function goTo(c) {
+                centre = c;
+                view.scrollLeft = c * view.scrollWidth - view.clientWidth / 2;
+                showBar();
+            }
+            function setZoom(on) {
+                view.classList.toggle('zoom', on);
+                hint.textContent = on ? 'Drag to look around · tap for the whole view' : 'Tap the picture to zoom in';
+                goTo(centre);
+            }
+            view.addEventListener('scroll', function () {
+                if (view.scrollWidth > view.clientWidth + 1)
+                    centre = (view.scrollLeft + view.clientWidth / 2) / view.scrollWidth;
+                showBar();
+            }, { passive: true });
+            view.addEventListener('click', function (e) {
+                if (!narrow.matches) return;
+                var on = !view.classList.contains('zoom');
+                // Zooming in goes to the part that was tapped.
+                if (on) centre = (e.clientX - img.getBoundingClientRect().left) / img.offsetWidth;
+                setZoom(on);
+                try { localStorage.setItem('camZoom', on ? '1' : '0'); } catch (err) {}
+            });
+            function barTo(e) {
+                var r = bar.getBoundingClientRect();
+                goTo(Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1));
+            }
+            bar.addEventListener('pointerdown', function (e) { bar.setPointerCapture(e.pointerId); barTo(e); });
+            bar.addEventListener('pointermove', function (e) { if (bar.hasPointerCapture(e.pointerId)) barTo(e); });
+            window.addEventListener('resize', function () { goTo(centre); });
+            img.addEventListener('load', function first() { img.removeEventListener('load', first); goTo(centre); });
+            try { if (localStorage.getItem('camZoom') === '0') setZoom(false); } catch (err) {}
             goTo(centre);
-        }
-        view.addEventListener('scroll', function () {
-            if (view.scrollWidth > view.clientWidth + 1)
-                centre = (view.scrollLeft + view.clientWidth / 2) / view.scrollWidth;
-            showBar();
-        }, { passive: true });
-        view.addEventListener('click', function (e) {
-            if (!narrow.matches) return;
-            var on = !view.classList.contains('zoom');
-            // Zooming in goes to the part that was tapped.
-            if (on) centre = (e.clientX - img.getBoundingClientRect().left) / img.offsetWidth;
-            setZoom(on);
-            try { localStorage.setItem('camZoom', on ? '1' : '0'); } catch (err) {}
-        });
-        function barTo(e) {
-            var r = bar.getBoundingClientRect();
-            goTo(Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1));
-        }
-        bar.addEventListener('pointerdown', function (e) { bar.setPointerCapture(e.pointerId); barTo(e); });
-        bar.addEventListener('pointermove', function (e) { if (bar.hasPointerCapture(e.pointerId)) barTo(e); });
-        window.addEventListener('resize', function () { goTo(centre); });
-        img.addEventListener('load', function first() { img.removeEventListener('load', first); goTo(centre); });
-        try { if (localStorage.getItem('camZoom') === '0') setZoom(false); } catch (err) {}
-        goTo(centre);
+        })();
 
         // Short clips of the latest kiters (kite or rider) the camera spotted.
         function ago(at) {
