@@ -53,8 +53,10 @@
     </p>
     {% if review %}
     <p class="help">
-        Everything here is marked not kite, most eye-catching first. Tap any kite you missed
-        (again for rider, wing, unsure) and save; the rest stay as they are.
+        Everything here is marked not kite, the ones the model thinks likeliest kites first (the
+        corner number). Tap any kite you missed (again for rider, wing, unsure) and save; the rest
+        stay as they are. A far-off dot you can't tell from its crop is better as unsure: unsure is
+        left out of training.
         <a class="nav" href="/">Back to labelling</a>
     </p>
     {% else %}
@@ -79,7 +81,7 @@
         {% for c in todo %}
         <div class="tile" data-id="{{ c['id'] }}">
             <span class="tag"></span>
-            {% if not review and c['kite_p'] is not none %}<span class="p" title="the model's P(kite)">{{ (c['kite_p'] * 100) | round | int }}%</span>{% endif %}
+            {% if c['kite_p'] is not none %}<span class="p" title="the model's P(kite)">{{ (c['kite_p'] * 100) | round | int }}%</span>{% endif %}
             <img class="now" src="/crop/{{ c['id'] }}.png" alt="candidate {{ c['id'] }}">
             <img class="prev" src="/crop/{{ c['id'] }}.png?prev=1" alt="a minute earlier">
             <div class="meta">

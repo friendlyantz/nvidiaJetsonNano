@@ -111,7 +111,7 @@ CREATE TABLE IF NOT EXISTS candidates (
     prev_crop TEXT NOT NULL,
     label INTEGER,
     labelled_at TEXT,
-    kite_p REAL,    -- the model's P(kite), for unlabelled crops; NULL without a model
+    kite_p REAL,    -- the model's P(kite), for unlabelled and not-kite crops; NULL without a model
     p_model INTEGER, -- st_mtime_ns of the model file that gave kite_p
     added INTEGER   -- 1: added by hand on /add (the finder missed it)
 );
@@ -177,17 +177,19 @@ class Scanner:
             print("labelling order: %s" % ("model, least sure first" if self.model else "no model"), flush=True)
 
     def score(self):
-        """P(kite) for unlabelled crops the current model hasn't scored yet:
-        new ones, and all of them again after a new model is deployed."""
+        """P(kite) for crops the current model hasn't scored yet: new ones,
+        and all of them again after a new model is deployed. Unlabelled crops
+        first (the labelling order), then the ones marked not kite (the
+        review order: the model's likeliest kites first)."""
         self.load_model()
         if self.model is None:
             return
         while True:
             with closing(connect()) as conn:
                 rows = conn.execute(
-                    "SELECT id, crop FROM candidates WHERE label IS NULL"
-                    " AND (p_model IS NULL OR p_model != ?) LIMIT ?",
-                    (self.model_mtime, SCORE_BATCH)).fetchall()
+                    "SELECT id, crop FROM candidates WHERE (label IS NULL OR label = ?)"
+                    " AND (p_model IS NULL OR p_model != ?) ORDER BY label IS NOT NULL, id DESC LIMIT ?",
+                    (NOT_KITE, self.model_mtime, SCORE_BATCH)).fetchall()
             if not rows:
                 return
             crops = [cv2.imread(r["crop"]) for r in rows]
@@ -344,15 +346,18 @@ def candidate(cid):
 
 @app.route("/")
 def index():
-    # ?review=1 pages through what's already marked not kite, strongest
-    # first (kites stand out most), to catch any that were missed.
+    # ?review=1 pages through what's already marked not kite, the ones the
+    # model thinks likeliest kites first, to catch any that were missed (far
+    # dots that Save marked not kite, mostly). It learned from these labels,
+    # so a high P here means it still disagrees with the label. Crops it
+    # hasn't scored yet come last, strongest first.
     review = request.args.get("review") == "1"
     page = max(0, request.args.get("page", 0, type=int))
     with closing(connect()) as conn:
         if review:
             todo = conn.execute(
-                "SELECT id, taken, score, busy FROM candidates WHERE label = ?"
-                " ORDER BY score DESC, taken DESC LIMIT ? OFFSET ?",
+                "SELECT id, taken, score, busy, kite_p FROM candidates WHERE label = ?"
+                " ORDER BY kite_p IS NULL, kite_p DESC, score DESC, taken DESC LIMIT ? OFFSET ?",
                 (NOT_KITE, PAGE_SIZE, page * PAGE_SIZE)).fetchall()
         else:
             # The ones the model is least sure about first (P nearest 0.5):
