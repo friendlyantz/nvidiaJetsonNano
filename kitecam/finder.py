@@ -216,7 +216,7 @@ def find_changed(frame, prev, water, max_side=None, limit=200):
 
 # The live rule: what a candidate needs before the model looks at it. How
 # much it stands out (score), its size in pixels (area) and its longer side.
-LIVE_MIN_SCORE, LIVE_MIN_AREA, LIVE_MIN_LONG = 1.25, 3, 2
+LIVE_MIN_SCORE, LIVE_MIN_AREA, LIVE_MIN_LONG = 1.0, 3, 2
 # No kite seen so far is longer than about 10 px; longer blobs are shimmer
 # along the far shore, which the model mistakes for kites.
 LIVE_MAX_LONG = 15
@@ -292,6 +292,10 @@ class LiveDetector:
     long side 2: with the model retrained that morning, the same recording
     went from 36% to 44% (the added tracks mostly small far kites), the boat
     recording from 1% to 3% (one far-skyline track), ~8 crops a check.
+    Then, again at the user's request, score 1, the floor (standout's own
+    cut-off: 0.75 changes nothing): with the next retrained model, 57% to
+    61% (the added tracks a mix of far kites and clutter among the moored
+    yachts), boats unchanged at 7%, ~11 crops a check.
     """
 
     def __init__(self, water_path, min_score=LIVE_MIN_SCORE, compare_s=15, min_area=LIVE_MIN_AREA,
