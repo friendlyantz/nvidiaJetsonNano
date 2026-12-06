@@ -6,3 +6,4 @@ dataset/
 *.engine
 *.pt
 *.onnx
+.venv/

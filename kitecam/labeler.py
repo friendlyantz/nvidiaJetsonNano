@@ -406,12 +406,17 @@ def load_day(day):
     tracks, other_area = [], 0
     if os.path.exists(TRACKS_DB):
         with read_only(TRACKS_DB) as conn:
-            for tid, started, ended, hits, track_area, clip, path in conn.execute(
-                    "SELECT id, started, ended, hits, area, clip, path FROM tracks"
-                    " WHERE started >= ? AND started < ? ORDER BY started", (start, end)):
+            # kite_p: the model's average P(kite); NULL from before the model.
+            has_p = "kite_p" in [r[1] for r in conn.execute("PRAGMA table_info(tracks)")]
+            for tid, started, ended, hits, track_area, clip, path, kite_p in conn.execute(
+                    "SELECT id, started, ended, hits, area, clip, path, %s FROM tracks"
+                    " WHERE started >= ? AND started < ? ORDER BY started"
+                    % ("kite_p" if has_p else "NULL"), (start, end)):
                 if track_area != area:
                     other_area += 1  # logged before the camera moved
                     continue
+                if kite_p is not None and kite_p < finder.KITE_P:
+                    continue  # the model says not a kite (boats and the like)
                 tracks.append({"id": tid, "started": started, "ended": ended, "hits": hits,
                                "clip": clip, "path": json.loads(path)})
     wind = []

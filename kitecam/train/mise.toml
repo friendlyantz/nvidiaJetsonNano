@@ -1,0 +1,7 @@
+# Laptop-only tools for training the kite crop classifier. The Jetson only
+# runs the exported model, with its own Python 3.6 and OpenCV.
+[tools]
+python = "3.14"
+
+[env]
+_.python.venv = { path = ".venv", create = true }

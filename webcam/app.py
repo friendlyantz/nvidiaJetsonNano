@@ -100,10 +100,14 @@ CLIP_PRUNE_EVERY_S = 600
 RECENT_SHOWN = 3
 clips_lock = threading.Lock()
 
-# Every confirmed kite track (seen in 2+ checks), for working out the spot's
-# conditions: where kiters ride, how fast, whether they jump. Path points are
-# [time, x, y, w, h, score] in full-sensor pixels; area is the water.json
-# valid_from the coordinates belong to. A few KB per track.
+# Every track seen in 2+ checks, for working out the spot's conditions: where
+# kiters ride, how fast, whether they jump. Path points are
+# [time, x, y, w, h, score, p] in full-sensor pixels, p being the model's
+# P(kite) for that sighting (absent without a model); kite_p is the track's
+# average, and tracks under finder.KITE_P are what the model turned down
+# (boats and the like), kept for checking it. Tracks from before the model
+# have kite_p NULL. area is the water.json valid_from the coordinates belong
+# to. A few KB per track.
 TRACKS_DB = os.environ.get("KITECAM_TRACKS_DB", "/srv/kitecam/data/tracks.db")
 # Latest wind from the nearby station, saved by the labelling service.
 WIND_DB = os.environ.get("KITECAM_WIND_DB", "/srv/kitecam/data/wind.db")
@@ -116,10 +120,19 @@ CREATE TABLE IF NOT EXISTS tracks (
     hits INTEGER NOT NULL,
     area TEXT NOT NULL,
     clip TEXT,
-    path TEXT NOT NULL
+    path TEXT NOT NULL,
+    kite_p REAL
 );
 CREATE INDEX IF NOT EXISTS tracks_started ON tracks (started);
 """
+
+def open_tracks_db():
+    db = sqlite3.connect(TRACKS_DB, timeout=10)
+    db.executescript(TRACKS_SCHEMA)
+    if "kite_p" not in [r[1] for r in db.execute("PRAGMA table_info(tracks)")]:
+        db.execute("ALTER TABLE tracks ADD COLUMN kite_p REAL")  # tables from before the model
+        db.commit()
+    return db
 
 # Create the Flask object for the application
 app = Flask(__name__)
@@ -171,8 +184,7 @@ def detectKites():
     views = collections.deque(maxlen=40)  # (time, public view) for clips
     pruned = 0
     os.makedirs(os.path.dirname(TRACKS_DB), exist_ok=True)
-    db = sqlite3.connect(TRACKS_DB, timeout=10)
-    db.executescript(TRACKS_SCHEMA)
+    db = open_tracks_db()
     while not stop_requested.wait(LIVE_CHECK_S):
         if time.time() - pruned >= CLIP_PRUNE_EVERY_S:
             pruned = time.time()
@@ -190,7 +202,7 @@ def detectKites():
                               "area": None, "zones": [], "dark": True}
             continue
         if detector is None:
-            detector = finder.LiveDetector(WATER_PATH)
+            detector = finder.LiveDetector(WATER_PATH, model_path=finder.MODEL_PATH)
         try:
             now = time.time()
             ready = detector.update(raw, now)
@@ -201,17 +213,20 @@ def detectKites():
             for track in detector.ended:
                 if track["hits"] < 2:
                     continue
-                clip = save_clip(track, list(views)) if track["hits"] >= CLIP_MIN_HITS else None
+                clip = None
+                if track["hits"] >= CLIP_MIN_HITS and finder.is_kite(track):
+                    clip = save_clip(track, list(views))
                 log_track(db, track, clip, detector.water)
         except Exception:
             traceback.print_exc()
             stop_requested.wait(60)  # retry, without flooding the log
 
 def log_track(db, track, clip, water):
-    path = [[round(p[0], 1)] + [int(v) for v in p[1:5]] + [round(p[5], 2)] for p in track["path"]]
-    db.execute("INSERT INTO tracks (started, ended, hits, area, clip, path) VALUES (?, ?, ?, ?, ?, ?)",
+    path = [[round(p[0], 1)] + [int(v) for v in p[1:5]] + [round(v, 2) for v in p[5:]] for p in track["path"]]
+    db.execute("INSERT INTO tracks (started, ended, hits, area, clip, path, kite_p)"
+               " VALUES (?, ?, ?, ?, ?, ?, ?)",
                (path[0][0], path[-1][0], track["hits"], water.valid_from.strftime("%Y-%m-%d %H:%M:%S"),
-                clip, json.dumps(path)))
+                clip, json.dumps(path), finder.track_p(track)))
     db.commit()
 
 def load_clips():
@@ -294,8 +309,7 @@ def save_clip(track, views):
     return name
 
 # Detector results are in full-sensor pixels; the view starts at the crop.
-# No text on the box: until the trained model can tell them apart, a box can
-# be a kite or the rider under it.
+# No text on the public box; /preview adds the model's P(kite).
 def draw_kites(view, kites):
     ox, oy, pad = CROP_W.start, CROP_H.start, 10
     for k in kites:
@@ -327,6 +341,11 @@ def draw_live(view, state):
         x, y = int(k["x"]) - ox, int(k["y"]) - oy
         cv2.rectangle(view, (x - pad, y - pad), (x + k["w"] + pad, y + k["h"] + pad), (0, 215, 255), 1)
     draw_kites(view, state["kites"])
+    # The model's P(kite) under each box (green kites, yellow maybes).
+    for k, colour in [(k, (0, 255, 0)) for k in state["kites"]] + [(k, (0, 215, 255)) for k in state["maybe"]]:
+        if k.get("p") is not None:
+            cv2.putText(view, "%.2f" % k["p"], (int(k["x"]) - ox - pad, int(k["y"]) - oy + k["h"] + pad + 14),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, colour, 1, cv2.LINE_AA)
 
 def crop(frame):
     # Copy so the text drawn on the public view never touches the raw frame.
@@ -603,19 +622,19 @@ def recent_tracks():
         with open(WATER_PATH) as f:
             zones = json.load(f).get("zones", [])
         conn = sqlite3.connect(TRACKS_DB, timeout=10)
-        rows = conn.execute("SELECT id, started, ended, hits, clip, path FROM tracks"
+        rows = conn.execute("SELECT id, started, ended, hits, clip, path, kite_p FROM tracks"
                             " ORDER BY started DESC LIMIT 50").fetchall()
         conn.close()
     except (OSError, ValueError, sqlite3.Error):
         rows, zones = [], []
     out = []
-    for tid, started, ended, hits, clip, path in rows:
+    for tid, started, ended, hits, clip, path, kite_p in rows:
         pts = json.loads(path)
         xs = [p[1] + p[3] / 2.0 for p in pts]
         names = [finder.zone_of(x, zones) for x in xs]
         secs = max(ended - started, 1)
         out.append({"id": tid, "start": datetime.datetime.fromtimestamp(started).strftime("%Y-%m-%d %H:%M:%S"),
-                    "seconds": round(ended - started), "hits": hits, "clip": clip,
+                    "seconds": round(ended - started), "hits": hits, "clip": clip, "kite_p": kite_p,
                     "x_from": round(min(xs)), "x_to": round(max(xs)),
                     "zones": {n: round(names.count(n) / float(len(names)), 2) for n in set(names) if n},
                     "sideways_px_per_s": round(sum(abs(b - a) for a, b in zip(xs, xs[1:])) / secs, 1)})

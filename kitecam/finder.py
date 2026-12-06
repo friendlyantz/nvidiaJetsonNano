@@ -166,21 +166,38 @@ class LiveDetector:
     first rule (score 6, 30 s) boxed kites 20% of the time; this one 32%, and
     all 17 of its tracks were kites. The size limit drops riders (dark dots,
     2x3 px); faint kites score 5-6 on an overcast day.
+
+    With a trained model (model_path, see KiteModel), each strong candidate's
+    crop also gets P(kite), and a track only counts as a kite while its crops
+    average at least KITE_P. That drops the dinghy sails, hulls and masts the
+    rule alone lets through on light-wind days. The model file is reloaded
+    when it changes; without one, the rule alone decides.
     """
 
     def __init__(self, water_path, min_score=5.0, compare_s=15, min_area=10, min_long=5,
-                 match_px=40):
+                 match_px=40, model_path=None):
         self.water_path = water_path
         self.min_score, self.compare_s, self.match_px = min_score, compare_s, match_px
         self.min_area, self.min_long = min_area, min_long
         self.water, self.water_mtime = None, None
+        self.model_path, self.model, self.model_mtime = model_path, None, None
         self.history = collections.deque()   # (time, was_there mask)
         self.tracks = []
         self.ended = []    # tracks that finished in the last update, with their path
 
+    def _load_model(self):
+        if not self.model_path:
+            return
+        mtime = os.path.getmtime(self.model_path) if os.path.exists(self.model_path) else None
+        if mtime != self.model_mtime:
+            self.model_mtime = mtime
+            self.model = KiteModel.load(self.model_path)
+            print("kite model: %s" % (self.model_path if self.model else "none, rule only"), flush=True)
+
     def update(self, frame, now):
         """Check one full-sensor BGR frame taken at time now (seconds).
         Returns False while still collecting the first compare_s seconds."""
+        self._load_model()
         mtime = os.path.getmtime(self.water_path)
         self.ended = []
         if mtime != self.water_mtime:
@@ -201,6 +218,11 @@ class LiveDetector:
         strong = [c for c in candidates(current, before, self.water)
                   if c["score"] >= self.min_score and c["area"] >= self.min_area
                   and max(c["w"], c["h"]) >= self.min_long]
+        if self.model is not None and strong:
+            # Centred like the labelling page's crops, which the model learned from.
+            crops = [crop(frame, c["x"] + c["w"] // 2, c["y"] + c["h"] // 2) for c in strong]
+            for c, p in zip(strong, self.model.p_kite(crops)):
+                c["p"] = round(p, 3)
         self._track(strong, now)
         return True
 
@@ -217,7 +239,8 @@ class LiveDetector:
                 t = {"hits": 0, "first": now, "path": []}
                 self.tracks.append(t)
             t.update(c, cx=cx, cy=cy, hits=t["hits"] + 1, misses=0, seen=True, last=now)
-            t["path"].append((now, c["x"], c["y"], c["w"], c["h"], c["score"]))
+            t["path"].append((now, c["x"], c["y"], c["w"], c["h"], c["score"])
+                             + ((c["p"],) if "p" in c else ()))
         for t in self.tracks:
             if not t["seen"]:
                 t["misses"] += 1
@@ -227,16 +250,70 @@ class LiveDetector:
         self.tracks = kept
 
     def kites(self):
-        """Confirmed kites: seen at least twice, and in the last two checks."""
-        return [self._box(t) for t in self.tracks if t["hits"] >= 2 and t["misses"] <= 1]
+        """Confirmed kites: seen at least twice, in the last two checks, and
+        (with a model) looking like a kite on average."""
+        return [self._box(t) for t in self.tracks if t["hits"] >= 2 and t["misses"] <= 1 and is_kite(t)]
 
     def maybe(self):
-        """Strong candidates seen once so far, for the preview."""
-        return [self._box(t) for t in self.tracks if t["hits"] == 1 and t["misses"] == 0]
+        """For the preview: strong candidates seen once so far, and tracks
+        the model turned down."""
+        return [self._box(t) for t in self.tracks
+                if t["misses"] == 0 and (t["hits"] == 1 or not is_kite(t))]
 
     @staticmethod
     def _box(t):
-        return {"x": t["x"], "y": t["y"], "w": t["w"], "h": t["h"], "score": t["score"]}
+        return {"x": t["x"], "y": t["y"], "w": t["w"], "h": t["h"], "score": t["score"], "p": track_p(t)}
+
+
+# The trained kite model (kitecam/train/train.py), on the Jetson only: model
+# files stay out of git. Copying a new file over it is picked up live.
+MODEL_PATH = os.environ.get("KITECAM_MODEL", "/srv/kitecam/models/kite.onnx")
+# A track is a kite while its crops average at least this P(kite).
+KITE_P = 0.5
+
+
+def prep(crops):
+    """The model's input from CROP x CROP uint8 BGR crops: float32 NCHW, each
+    crop minus its own median colour (the water), so the model sees what
+    stands out rather than the day's light or colour cast. Training uses this
+    same function."""
+    x = np.asarray(crops, np.float32)
+    x -= np.median(x.reshape(len(x), -1, 3), axis=1)[:, None, None, :]
+    return np.ascontiguousarray((x / 64.0).transpose(0, 3, 1, 2))
+
+
+class KiteModel:
+    """P(kite) for candidate crops, with OpenCV's dnn module (no PyTorch on
+    the Jetson). The file is the ONNX that train.py writes."""
+
+    def __init__(self, path):
+        self.net = cv2.dnn.readNetFromONNX(path)
+
+    @classmethod
+    def load(cls, path):
+        """The model, or None when the file is missing or unreadable."""
+        if not os.path.exists(path):
+            return None
+        try:
+            return cls(path)
+        except cv2.error as e:
+            print("kite model not loaded: %s" % e, flush=True)
+            return None
+
+    def p_kite(self, crops):
+        self.net.setInput(prep(crops))
+        return [float(p) for p in self.net.forward()[:, 1]]
+
+
+def track_p(track):
+    """Average P(kite) over a track's sightings, or None without a model."""
+    ps = [pt[6] for pt in track["path"] if len(pt) > 6]
+    return round(sum(ps) / len(ps), 3) if ps else None
+
+
+def is_kite(track):
+    p = track_p(track)
+    return p is None or p >= KITE_P
 
 
 def load_areas(cfg):
