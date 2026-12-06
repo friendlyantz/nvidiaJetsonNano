@@ -221,8 +221,14 @@ LIVE_MIN_SCORE, LIVE_MIN_AREA, LIVE_MIN_LONG = 2.0, 4, 3
 # along the far shore, which the model mistakes for kites.
 LIVE_MAX_LONG = 15
 # How the live detector finds candidates: "changed" (above) or "standout"
-# (the first finder, still used for the labelling page's own candidates).
-LIVE_METHOD = "changed"
+# (the first finder, also used for the labelling page's own candidates).
+# Back to "standout" after 25 minutes of "changed" live (2026-12-06 18:05-
+# 18:31): with no kites out it boxed ~2 things a minute on the far-side
+# skyline (P 0.55-0.99, a public clip every minute or two), which the model,
+# taught white kites there, can't tell from them yet. The labelling page
+# keeps getting the changed finder's likely kites to label; switch back when
+# replays show few false boxes.
+LIVE_METHOD = "standout"
 # With "changed", a detail map is kept every this many seconds (half
 # precision, ~3 MB each), so "before" is compare_s to compare_s + this old.
 HISTORY_EVERY_S = 3
