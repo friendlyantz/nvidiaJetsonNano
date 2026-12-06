@@ -66,7 +66,7 @@ SAMPLE_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}/\d{6}(_band_\d+_\d+)?\.jpg$")
 # WING: a handheld wing or sail at the rider (wing foilers, windsurfers). A
 # kite foiler's kite is still KITE and the person still RIDER.
 NOT_KITE, KITE, UNSURE, RIDER, WING = 0, 1, 2, 3, 4
-AREA_BGR = (233, 133, 144)  # #9085e9, violet: named areas like the foil area
+AREA_BGR = (233, 133, 144)  # #9085e9, violet: named areas like west beach
 
 # Wind from a nearby official station, for the spot-conditions work. The
 # station is set in a config file on the Jetson, not in git, because it names
@@ -471,8 +471,11 @@ def draw_areas(view, areas, x0, y0, thickness):
     """Outline each named area (they may overlap zones and each other)."""
     for a in areas:
         pts = a["polygon"] - [x0, y0]
-        cv2.polylines(view, [pts.astype(np.int32)], True, AREA_BGR, thickness, cv2.LINE_AA)
-        lx, ly = int(pts[:, 0].min()) + 6, int(pts[:, 1].max()) + 18
+        if "label" in a:   # the rest of the water: its edges are already drawn
+            lx, ly = a["label"][0] - x0 + 6, a["label"][1] - y0 + 6
+        else:
+            cv2.polylines(view, [pts.astype(np.int32)], True, AREA_BGR, thickness, cv2.LINE_AA)
+            lx, ly = int(pts[:, 0].min()) + 6, int(pts[:, 1].max()) + 18
         cv2.putText(view, a["name"], (lx, ly), cv2.FONT_HERSHEY_SIMPLEX, 0.6, AREA_BGR, thickness, cv2.LINE_AA)
 
 

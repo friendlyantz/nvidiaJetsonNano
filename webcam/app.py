@@ -463,12 +463,16 @@ def draw_live(view, state):
             label_x = max(int(z["from_x"]) - ox, 0) + 4
             if label_x < view.shape[1] - 40:
                 cv2.putText(view, z["name"], (label_x, top - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 200, 0), 1)
-        # Named areas (e.g. the foil area) may overlap the zones.
+        # Named areas (west beach, the kiddie pool) may overlap the zones. The
+        # kiddie pool is the rest of the water: just its name, no outline.
         for a in state.get("areas", []):
             pts = (a["polygon"] - [ox, oy]).astype(np.int32)
-            cv2.polylines(view, [pts], True, (233, 133, 144), 1, cv2.LINE_AA)
-            cv2.putText(view, a["name"], (int(pts[:, 0].min()) + 4, int(pts[:, 1].max()) + 14),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, (233, 133, 144), 1, cv2.LINE_AA)
+            if "label" in a:
+                at = (a["label"][0] - ox + 4, a["label"][1] - oy + 5)
+            else:
+                cv2.polylines(view, [pts], True, (233, 133, 144), 1, cv2.LINE_AA)
+                at = (int(pts[:, 0].min()) + 4, int(pts[:, 1].max()) + 14)
+            cv2.putText(view, a["name"], at, cv2.FONT_HERSHEY_SIMPLEX, 0.45, (233, 133, 144), 1, cv2.LINE_AA)
     # Maybes (yellow) with the model's confidence under the box; they stay
     # off the public view.
     for k in state["maybe"]:

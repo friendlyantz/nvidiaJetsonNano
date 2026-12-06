@@ -73,7 +73,7 @@ class Water:
         self.polygon = poly
         # Named stretches of water from left to right, by a kite's x position.
         self.zones = cfg.get("zones", [])
-        # Named regions that may overlap zones and each other (e.g. the foil area).
+        # Named regions that may overlap zones and each other (west beach, the kiddie pool).
         self.areas = load_areas(cfg)
         x, y, w, h = cv2.boundingRect(poly)
         # Pad the region so the median near the edges still sees real pixels.
@@ -438,12 +438,36 @@ def is_kite(track, threshold=KITE_P):
 
 
 def load_areas(cfg):
-    return [{"name": a["name"], "polygon": np.array(a["polygon"], np.int32)} for a in cfg.get("areas", [])]
+    """Named areas, in the order they're listed. One marked "rest" is the water
+    in no other area: its polygon is the water's, with "minus" the others, and
+    "label" a spot inside it to write its name (it has no outline of its own)."""
+    drawn = [np.array(a["polygon"], np.int32) for a in cfg.get("areas", []) if not a.get("rest")]
+    water = np.array(cfg["polygon"], np.int32)
+    areas = []
+    for a in cfg.get("areas", []):
+        if not a.get("rest"):
+            areas.append({"name": a["name"], "polygon": np.array(a["polygon"], np.int32)})
+            continue
+        x, y, w, h = cv2.boundingRect(water)
+        mask = np.zeros((h, w), np.uint8)
+        cv2.fillPoly(mask, [water - [x, y]], 255)
+        for poly in drawn:
+            cv2.fillPoly(mask, [poly - [x, y]], 0)
+        # Its name goes at its centre, or the middle of its widest row if the centre falls outside it.
+        m = cv2.moments(mask, True)
+        lx, ly = int(m["m10"] / max(m["m00"], 1)), int(m["m01"] / max(m["m00"], 1))
+        if not mask[ly, lx]:
+            ly = int(np.argmax(mask.sum(axis=1)))
+            lx = int(np.flatnonzero(mask[ly]).mean())
+        areas.append({"name": a["name"], "polygon": water, "minus": drawn, "label": (x + lx, y + ly)})
+    return areas
 
 
 def areas_of(x, y, areas):
     """Names of the areas containing full-frame (x, y); may be several or none."""
-    return [a["name"] for a in areas if cv2.pointPolygonTest(a["polygon"], (float(x), float(y)), False) >= 0]
+    def inside(poly):
+        return cv2.pointPolygonTest(poly, (float(x), float(y)), False) >= 0
+    return [a["name"] for a in areas if inside(a["polygon"]) and not any(inside(m) for m in a.get("minus", []))]
 
 
 def zone_of(x, zones):
