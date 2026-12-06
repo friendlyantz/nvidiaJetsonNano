@@ -113,6 +113,14 @@ CLIP_MIN_HITS = 4
 # Clips stay public for days, so they need more certainty than a live box
 # (finder.KITE_P): a paddleboard at 0.55 made one on the first day.
 CLIP_MIN_P = 0.7
+# A clip's kite must also have moved: its centre ranges at least this far
+# across or up and down. Masts on moored yachts sway in a strong wind and
+# the model can be sure they're kites (0.94-1.0 on 2026-12-07), but they
+# stay put. On that morning's 118 clips, 10 px dropped 7 (4 still masts, a
+# blob on the skyline, two unclear) and kept both slow kites checked (13 and
+# 21 px). Tracks that hop between neighbouring masts (14-22 px) get through;
+# labelling them is the fix for those.
+CLIP_MIN_MOVE_PX = 10
 CLIP_MAX_FRAMES = 10
 CLIP_COLOURS = 64
 # A week, so "Recent kiters" still has something during a flat spell. With
@@ -310,7 +318,8 @@ def detectKites():
                 if track["hits"] < 2 or (p is not None and p < LOG_MIN_P):
                     continue
                 clip = None
-                if track["hits"] >= CLIP_MIN_HITS and finder.is_kite(track, CLIP_MIN_P) and path_in_view(track):
+                if (track["hits"] >= CLIP_MIN_HITS and finder.is_kite(track, CLIP_MIN_P) and path_in_view(track)
+                        and track_moved(track) >= CLIP_MIN_MOVE_PX):
                     clip = save_clip(track, list(views))
                 log_track(db, track, clip, detector.water)
         except Exception:
@@ -450,6 +459,13 @@ def box_in_view(k):
 def path_in_view(track):
     """At least half of a track's sightings are in the public view."""
     return 2 * sum(in_view(p[1] + p[3] / 2.0, p[2] + p[4] / 2.0) for p in track["path"]) >= len(track["path"])
+
+def track_moved(track):
+    """How far a track's centre ranged, in full-sensor pixels: the larger of
+    its spread across and its spread up and down."""
+    xs = [p[1] + p[3] / 2.0 for p in track["path"]]
+    ys = [p[2] + p[4] / 2.0 for p in track["path"]]
+    return max(max(xs) - min(xs), max(ys) - min(ys))
 
 # Detector results are in full-sensor pixels; the view starts at the crop.
 # Each kite is labelled with the model's confidence, just "NN%" (the box
