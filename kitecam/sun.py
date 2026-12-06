@@ -11,6 +11,9 @@ import time
 
 # A little below the horizon: the light is gone a few minutes after sunset.
 DAYLIGHT_ELEVATION = -2.0
+# The camera wakes at first light and sleeps after dusk (civil twilight): by
+# then you can see the water, for people checking before an early session.
+CAMERA_ELEVATION = -6.0
 _cache = {"read": 0.0, "location": None}
 
 
@@ -45,6 +48,22 @@ def location(config_path):
     return _cache["location"]
 
 
-def is_daylight(config_path, when=None):
+def is_daylight(config_path, when=None, above=DAYLIGHT_ELEVATION):
     loc = location(config_path)
-    return loc is None or elevation(loc[0], loc[1], when) >= DAYLIGHT_ELEVATION
+    return loc is None or elevation(loc[0], loc[1], when) >= above
+
+
+def next_light(config_path, above, when=None):
+    """When the sun next rises past above degrees (Unix time, to the minute),
+    or None without a location."""
+    loc = location(config_path)
+    if loc is None:
+        return None
+    t = time.time() if when is None else when
+    dark = elevation(loc[0], loc[1], t) < above
+    for minute in range(1, 2 * 24 * 60 + 1):
+        light = elevation(loc[0], loc[1], t + minute * 60) >= above
+        if light and dark:
+            return t + minute * 60
+        dark = dark or not light  # in daylight, wait for dusk first
+    return None
