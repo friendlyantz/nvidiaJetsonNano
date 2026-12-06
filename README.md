@@ -56,7 +56,7 @@ The camera sleeps from dusk to first light (sun 6° below the horizon, `sun.CAME
 
 `/` and `/live` show:
 
-- the live view, refreshed every 3 s with a crossfade. It's a crop of the bay with the time, a PayID bar, and the area right of the chimneys blurred. Kites get thin corner brackets labelled with the model's confidence ("97%", capped at 99%). While kites are boxed, the server publishes the frame it checked, so the boxes sit on the kites;
+- the live view, refreshed every 3 s with a crossfade. It's a crop of the bay with the time, a PayID bar, and the area right of the chimneys blurred. Kites get thin corner brackets labelled with the model's confidence ("97%", capped at 99%). While kites are boxed, the server publishes the frame it checked, so the boxes sit on the kites. On screens up to 760 px wide the picture shows 2.2× larger and scrolls sideways, with a bar under it showing (and moving) which part is in view; a tap switches to the whole view and back, and the choice is remembered in the browser;
 - **Kites out**: two rows, yesterday and today, first light to dusk. Each row shows the most kites out at once in each 10 minutes, counted the same way as the notifications, and only sessions of 2+ tracks. Under it is today's kite-time by zone (pier, middle, shore);
 - **Recent kiters**: the newest 3 clips, with a date once they're older than a day;
 - **What it costs to run**: equipment, electricity and beer hours, set at the top of the section in `live.html`; the electricity and beer counters tick while it's open;

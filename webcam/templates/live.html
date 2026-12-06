@@ -24,6 +24,23 @@
                      opacity: 0; pointer-events: none; }
         .cam #fade.show { opacity: 1; transition: opacity 0.6s ease-in-out; }
         @media (prefers-reduced-motion: reduce) { .cam #fade.show { transition: none; } }
+        /* Phones: the picture is 3.7 times as wide as it is tall, so at phone
+           width it's only ~100 px high. There it shows 2.2 times as large and
+           scrolls sideways, with a bar under it showing (and moving) which part
+           is in view; a tap switches between that and the whole view. */
+        .view { overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: none; }
+        .view::-webkit-scrollbar { display: none; }
+        .bar { display: none; position: relative; height: 6px; margin: 8px 16px 0; border-radius: 3px;
+               background: #2a2733; touch-action: none; cursor: pointer; }
+        .bar::before { content: ''; position: absolute; left: 0; right: 0; top: -12px; bottom: -12px; }
+        .bar .thumb { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: #777; }
+        .hint { display: none; }
+        @media (max-width: 760px) {
+            .view.zoom .cam { width: 220%; max-width: none; }
+            .view.zoom .cam img { width: 100%; max-width: none; }
+            .view.zoom + .bar { display: block; }
+            .hint { display: block; margin: 8px 16px 0; font-size: 0.8em; color: #777; }
+        }
         #kites { max-width: 1240px; margin: 0 auto; padding: 0 16px; }
         #kites h2 { font-size: 1em; font-weight: 600; color: #ddd; text-align: center; margin: 18px 0 4px; }
         .clips { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; }
@@ -67,10 +84,14 @@
     </style>
 </head>
 <body>
-    <div class="cam">
-        <img id="cam" src="/latest.jpg?t={{ bucket }}" alt="Latest camera snapshot">
-        <img id="fade" alt="" aria-hidden="true">
+    <div class="view zoom" id="view">
+        <div class="cam">
+            <img id="cam" src="/latest.jpg?t={{ bucket }}" alt="Latest camera snapshot">
+            <img id="fade" alt="" aria-hidden="true">
+        </div>
     </div>
+    <div class="bar" id="bar" aria-hidden="true"><div class="thumb" id="thumb"></div></div>
+    <p class="hint" id="hint">Drag to look around · tap for the whole view</p>
     <p><a class="button" href="https://ko-fi.com/friendlyantz" target="_blank" rel="noopener">🍺 Buy the janitor a beer</a></p>
     {# Running costs, in AUD. Electricity: 5-10 W at the wall; the counters
        use the middle of that. Hours: ~40 building it, plus ~10 of
@@ -129,6 +150,51 @@
             next.src = '/latest.jpg?t=' + Math.floor(Date.now() / intervalMs);
         }
         setInterval(refresh, intervalMs);
+
+        // Phones: the picture larger and scrolling sideways (.view above).
+        // centre is the part of the picture in the middle of the screen, kept
+        // when switching views or turning the phone.
+        var view = document.getElementById('view'), bar = document.getElementById('bar');
+        var thumb = document.getElementById('thumb'), hint = document.getElementById('hint');
+        var narrow = window.matchMedia('(max-width: 760px)'), centre = 0.5;
+        function showBar() {
+            var w = view.scrollWidth;
+            thumb.style.left = view.scrollLeft / w * 100 + '%';
+            thumb.style.width = view.clientWidth / w * 100 + '%';
+        }
+        function goTo(c) {
+            centre = c;
+            view.scrollLeft = c * view.scrollWidth - view.clientWidth / 2;
+            showBar();
+        }
+        function setZoom(on) {
+            view.classList.toggle('zoom', on);
+            hint.textContent = on ? 'Drag to look around · tap for the whole view' : 'Tap the picture to zoom in';
+            goTo(centre);
+        }
+        view.addEventListener('scroll', function () {
+            if (view.scrollWidth > view.clientWidth + 1)
+                centre = (view.scrollLeft + view.clientWidth / 2) / view.scrollWidth;
+            showBar();
+        }, { passive: true });
+        view.addEventListener('click', function (e) {
+            if (!narrow.matches) return;
+            var on = !view.classList.contains('zoom');
+            // Zooming in goes to the part that was tapped.
+            if (on) centre = (e.clientX - img.getBoundingClientRect().left) / img.offsetWidth;
+            setZoom(on);
+            try { localStorage.setItem('camZoom', on ? '1' : '0'); } catch (err) {}
+        });
+        function barTo(e) {
+            var r = bar.getBoundingClientRect();
+            goTo(Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1));
+        }
+        bar.addEventListener('pointerdown', function (e) { bar.setPointerCapture(e.pointerId); barTo(e); });
+        bar.addEventListener('pointermove', function (e) { if (bar.hasPointerCapture(e.pointerId)) barTo(e); });
+        window.addEventListener('resize', function () { goTo(centre); });
+        img.addEventListener('load', function first() { img.removeEventListener('load', first); goTo(centre); });
+        try { if (localStorage.getItem('camZoom') === '0') setZoom(false); } catch (err) {}
+        goTo(centre);
 
         // Short clips of the latest kiters (kite or rider) the camera spotted.
         function ago(at) {
