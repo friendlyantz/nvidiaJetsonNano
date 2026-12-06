@@ -7,10 +7,11 @@ an optional "server" (default https://ntfy.sh). Without it nothing is sent.
 ntfy.sh's free plan allows 250 messages a day per home IP address, and
 anyone can subscribe to a topic, so this announces kiting sessions, not
 kites:
-  - a session is kite tracks (the model agreeing, seen in MIN_HITS+ checks)
+  - a session is kite tracks (seen in MIN_HITS+ checks, the model at least
+    MIN_P sure: stricter than the public boxes, since few tracks trigger it)
     with less than SESSION_GAP_S between them;
   - it's announced once it has MIN_TRACKS such tracks within WINDOW_S, so a
-    lone boat the model lets through can't trigger it;
+    single sighting the model lets through can't trigger it;
   - during a session, "Getting busy" goes out when at least BUSY_KITES are
     out at once and BUSY_STEP more than last announced;
   - at most one message every MIN_APART_S, and MAX_PER_DAY a day.
@@ -35,13 +36,14 @@ import finder
 
 CHECK_EVERY_S = 60
 WINDOW_S = 15 * 60
-MIN_TRACKS = 3
+MIN_TRACKS = 2
 MIN_HITS = 3
+MIN_P = 0.7
 SESSION_GAP_S = 30 * 60
-MIN_APART_S = 60 * 60
-MAX_PER_DAY = 8
-BUSY_KITES = 3
-BUSY_STEP = 2
+MIN_APART_S = 30 * 60
+MAX_PER_DAY = 12
+BUSY_KITES = 2
+BUSY_STEP = 1
 
 
 def config(config_path):
@@ -60,7 +62,7 @@ def kite_tracks(tracks_db, since):
             return []
         return conn.execute(
             "SELECT started, ended, clip FROM tracks WHERE ended >= ? AND hits >= ? AND kite_p >= ?"
-            " ORDER BY started", (since, MIN_HITS, finder.KITE_P)).fetchall()
+            " ORDER BY started", (since, MIN_HITS, max(MIN_P, finder.KITE_P))).fetchall()
 
 
 def peak(tracks):
@@ -107,7 +109,7 @@ def message(kind, recent, cfg):
         msg = {"title": "Getting busy", "message": "Up to %d kites at once now." % n}
     else:
         msg = {"title": "Kiters on the water",
-               "message": ("A kiter is out, seen several times in the last %d minutes." % (WINDOW_S // 60)
+               "message": ("A kiter is out (seen in the last %d minutes)." % (WINDOW_S // 60)
                            if n <= 1 else "Up to %d kites at once in the last %d minutes." % (n, WINDOW_S // 60))}
     if url:
         msg["click"] = url + "/"
