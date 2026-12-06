@@ -45,6 +45,12 @@ SCAN_EVERY_S = 20
 # Unlabelled crops scored per model call; a short rest between calls keeps
 # the rescoring after a new model off the live detector's back.
 SCORE_BATCH = 64
+# The live detector finds candidates by what changed (finder.find_changed).
+# Of those, each sample adds the ones the model thinks might be kites, up to
+# CHANGED_PER_SAMPLE: missed kites, and the mistakes the live view would
+# show (palm fronds, moored yachts) for the model to learn from.
+CHANGED_MIN_P = 0.3
+CHANGED_PER_SAMPLE = 10
 # To tell what's new, the previous sample must be about a minute old.
 MAX_GAP_S = 150
 PAGE_SIZE = 48
@@ -113,7 +119,8 @@ CREATE TABLE IF NOT EXISTS candidates (
     labelled_at TEXT,
     kite_p REAL,    -- the model's P(kite), for unlabelled and not-kite crops; NULL without a model
     p_model INTEGER, -- st_mtime_ns of the model file that gave kite_p
-    added INTEGER   -- 1: added by hand on /add (the finder missed it)
+    added INTEGER,  -- 1: added by hand on /add (the finder missed it)
+    changed INTEGER -- 1: from the live finder (what changed), kept because the model thought kite
 );
 CREATE INDEX IF NOT EXISTS candidates_todo ON candidates (label, busy, taken);
 """
@@ -131,7 +138,7 @@ def connect():
 def migrate(conn):
     """Columns added since the table was first made."""
     have = [r[1] for r in conn.execute("PRAGMA table_info(candidates)")]
-    for name, kind in (("kite_p", "REAL"), ("p_model", "INTEGER"), ("added", "INTEGER")):
+    for name, kind in (("kite_p", "REAL"), ("p_model", "INTEGER"), ("added", "INTEGER"), ("changed", "INTEGER")):
         if name not in have:
             conn.execute("ALTER TABLE candidates ADD COLUMN %s %s" % (name, kind))
     conn.commit()
@@ -219,12 +226,31 @@ class Scanner:
                 self.process(path, taken, prev)
             prev = (path, taken)
 
+    def changed_kites(self, frame, before, found):
+        """The live finder's candidates the model gives at least
+        CHANGED_MIN_P, likeliest first, leaving out spots already found."""
+        self.load_model()
+        if self.model is None:
+            return []
+        near = lambda a, b: (abs(a["x"] + a["w"] // 2 - b["x"] - b["w"] // 2) <= 8
+                             and abs(a["y"] + a["h"] // 2 - b["y"] - b["h"] // 2) <= 8)
+        cands = [c for c in finder.find_changed(frame, before, self.water) if not any(near(c, f) for f in found)]
+        if not cands:
+            return []
+        crops = [finder.crop(frame, c["x"] + c["w"] // 2, c["y"] + c["h"] // 2) for c in cands]
+        kept = sorted(((p, c) for p, c in zip(self.model.p_kite(crops), cands) if p >= CHANGED_MIN_P),
+                      key=lambda pc: -pc[0])[:CHANGED_PER_SAMPLE]
+        for p, c in kept:
+            c.update(busy=False, changed=True, kite_p=round(p, 4))
+        return [c for p, c in kept]
+
     def process(self, path, taken, prev):
         found, frame, before = [], None, None
         if prev is not None and (taken - prev[1]).total_seconds() <= MAX_GAP_S:
             frame, before = finder.load_frame(path), finder.load_frame(prev[0])
             if frame is not None and before is not None:
                 found = finder.find(frame, before, self.water)
+                found += self.changed_kites(frame, before, found)
 
         # A frame can be checked again after the water area changes (delete
         # its row from frames). Skip candidates it already has, so labels stay.
@@ -246,12 +272,14 @@ class Scanner:
             cv2.imwrite(stem + "_prev.png", finder.crop(before, cx, cy))
             rows.append((path, prev[0], taken.strftime("%Y-%m-%d %H:%M:%S"), c["x"], c["y"],
                          c["w"], c["h"], c["area"], c["score"], int(c["busy"]),
-                         stem + ".png", stem + "_prev.png"))
+                         stem + ".png", stem + "_prev.png", 1 if c.get("changed") else None,
+                         c.get("kite_p"), self.model_mtime if c.get("changed") else None))
 
         with db_lock, closing(connect()) as conn:
             conn.executemany(
                 "INSERT INTO candidates (frame, prev_frame, taken, x, y, w, h, area, score, busy,"
-                " crop, prev_crop) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+                " crop, prev_crop, changed, kite_p, p_model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rows)
             conn.execute("INSERT OR REPLACE INTO frames (path, taken, candidates) VALUES (?, ?, ?)",
                          (path, taken.strftime("%Y-%m-%d %H:%M:%S"), len(found) + len(known)))
             conn.commit()
@@ -364,7 +392,7 @@ def index():
             # their labels teach it the most. Without a model, or for crops
             # it hasn't scored yet: quiet spots first, newest first.
             todo = conn.execute(
-                "SELECT id, taken, score, busy, kite_p FROM candidates WHERE label IS NULL"
+                "SELECT id, taken, score, busy, kite_p, changed FROM candidates WHERE label IS NULL"
                 " ORDER BY kite_p IS NULL, ABS(kite_p - 0.5), busy, taken DESC, score DESC LIMIT ?",
                 (PAGE_SIZE,)).fetchall()
         counts = {row[0]: row[1] for row in conn.execute(

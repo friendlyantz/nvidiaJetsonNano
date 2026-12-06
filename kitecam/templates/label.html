@@ -85,7 +85,7 @@
             <img class="now" src="/crop/{{ c['id'] }}.png" alt="candidate {{ c['id'] }}">
             <img class="prev" src="/crop/{{ c['id'] }}.png?prev=1" alt="a minute earlier">
             <div class="meta">
-                <span>{{ c['taken'][5:16] }}{% if c['busy'] %} · busy{% endif %}</span>
+                <span>{{ c['taken'][5:16] }}{% if c['busy'] %} · busy{% endif %}{% if not review and c['changed'] %} · <span title="from the live finder: a public box unless the model learns otherwise">live</span>{% endif %}</span>
                 <a href="/context/{{ c['id'] }}.jpg" target="_blank" rel="noopener">where</a>
             </div>
         </div>

@@ -40,14 +40,13 @@ CLIP_MIN_HITS, CLIP_MIN_P = 4, 0.7  # as in webcam/app.py
 
 # The first is the comparison for the others. kite_p is the bar for a box
 # (finder.KITE_P); clips keep their own.
+LIVE = dict(min_score=finder.LIVE_MIN_SCORE, min_area=finder.LIVE_MIN_AREA,
+            min_long=finder.LIVE_MIN_LONG, max_long=finder.LIVE_MAX_LONG)
 SETTINGS = [
-    ("live", dict(min_score=finder.LIVE_MIN_SCORE, min_area=finder.LIVE_MIN_AREA,
-                  min_long=finder.LIVE_MIN_LONG, max_long=finder.LIVE_MAX_LONG)),
-    ("before: 4/6/4", dict(min_score=4.0, min_area=6, min_long=4, max_long=50)),
-    ("no length cap", dict(min_score=finder.LIVE_MIN_SCORE, min_area=finder.LIVE_MIN_AREA,
-                           min_long=finder.LIVE_MIN_LONG, max_long=50)),
-    ("live, P 0.7", dict(min_score=finder.LIVE_MIN_SCORE, min_area=finder.LIVE_MIN_AREA,
-                         min_long=finder.LIVE_MIN_LONG, max_long=finder.LIVE_MAX_LONG, kite_p=0.7)),
+    ("live", LIVE),
+    ("standout finder", dict(LIVE, method="standout")),
+    ("live, P 0.7", dict(LIVE, kite_p=0.7)),
+    ("live, P 0.9", dict(LIVE, kite_p=0.9)),
 ]
 
 
@@ -66,8 +65,8 @@ class Replay:
     def __init__(self):
         self.mask = None   # painted-out box pixels of the current frame, full-frame
         self.detector = None
-        self._standout = finder.standout
-        finder.standout = self.standout
+        self._standout, self._changed = finder.standout, finder.changed
+        finder.standout, finder.changed = self.standout, self.changed
 
     def full_frame(self, path):
         """A recorded frame back in place on a black full frame, its burnt-in
@@ -89,6 +88,12 @@ class Replay:
 
     def standout(self, region):
         out = self._standout(region)
+        w = self.detector.water
+        out[self.mask[w.y0:w.y1, w.x0:w.x1]] = 0
+        return out
+
+    def changed(self, now, before, *args, **kwargs):
+        out = self._changed(now, before, *args, **kwargs)
         w = self.detector.water
         out[self.mask[w.y0:w.y1, w.x0:w.x1]] = 0
         return out

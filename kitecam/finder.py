@@ -154,12 +154,78 @@ def candidates(now, before, water, max_side=MAX_SIDE):
     return found[:MAX_PER_FRAME]
 
 
+# What changed. On the far shore's skyline everything stands out all the
+# time, so "stands out now but didn't before" never fires there, and a kite
+# in front of the buildings merges with them into one big blob. Instead,
+# compare each pixel's detail (its colour minus the nearby median, as in
+# standout) now with the range of detail around it before: the static
+# skyline cancels out, a kite in front of it doesn't, whether it's darker,
+# brighter (white kites) or coloured.
+SHAKE_PX = 5  # a static edge that shifts this much with camera shake doesn't count
+
+
+def detail(region):
+    """Per pixel, LAB colour minus the median of the nearby water."""
+    lab = cv2.cvtColor(region, cv2.COLOR_BGR2LAB)
+    return lab.astype(np.float32) - cv2.medianBlur(lab, MEDIAN_K).astype(np.float32)
+
+
+def changed(now, before, shake=SHAKE_PX):
+    """Per pixel, how far now's detail is outside the range of detail
+    nearby before; >= 1 is a hit."""
+    k = np.ones((shake, shake), np.uint8)
+    out = np.maximum(now - cv2.dilate(before, k), 0) + np.maximum(cv2.erode(before, k) - now, 0)
+    colour = np.sqrt(out[..., 1] ** 2 + out[..., 2] ** 2)
+    return np.maximum(colour / COLOUR_T, out[..., 0] / DARK_T)
+
+
+def stands_out_any(d):
+    """Like standout, from a detail map, but brighter counts too."""
+    return np.maximum(np.sqrt(d[..., 1] ** 2 + d[..., 2] ** 2) / COLOUR_T, np.abs(d[..., 0]) / DARK_T)
+
+
+def changed_candidates(now, before, water, max_side=MAX_SIDE, limit=MAX_PER_FRAME):
+    """Blobs where detail map now differs from before (detail maps of
+    water.region), best first. A blob must also stand out now, so the spot a
+    kite just left doesn't count."""
+    ch = changed(now, before)
+    out_now = stands_out_any(now)
+    hits = ((ch >= 1) & water.inside).astype(np.uint8)
+    hits = cv2.morphologyEx(hits, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(hits)
+    found = []
+    for i in range(1, n):
+        x, y, w, h, area = (int(v) for v in stats[i])
+        if not (MIN_AREA <= area <= MAX_AREA and MIN_SIDE <= min(w, h) and max(w, h) <= max_side):
+            continue
+        blob = labels[y:y + h, x:x + w] == i
+        if out_now[y:y + h, x:x + w][blob].max() < 1:
+            continue
+        found.append({"x": x + water.x0, "y": y + water.y0, "w": w, "h": h, "area": area,
+                      "score": round(float(ch[y:y + h, x:x + w][blob].max()), 2)})
+    found.sort(key=lambda c: -c["score"])
+    return found[:limit]
+
+
+def find_changed(frame, prev, water, max_side=None, limit=200):
+    """What changed between two full-sensor frames (the live finder's
+    candidates), for the labelling page. max_side defaults to the live rule's."""
+    return changed_candidates(detail(water.region(frame)), detail(water.region(prev)), water,
+                              LIVE_MAX_LONG if max_side is None else max_side, limit)
+
+
 # The live rule: what a candidate needs before the model looks at it. How
 # much it stands out (score), its size in pixels (area) and its longer side.
 LIVE_MIN_SCORE, LIVE_MIN_AREA, LIVE_MIN_LONG = 2.0, 4, 3
 # No kite seen so far is longer than about 10 px; longer blobs are shimmer
 # along the far shore, which the model mistakes for kites.
 LIVE_MAX_LONG = 15
+# How the live detector finds candidates: "changed" (above) or "standout"
+# (the first finder, still used for the labelling page's own candidates).
+LIVE_METHOD = "changed"
+# With "changed", a detail map is kept every this many seconds (half
+# precision, ~3 MB each), so "before" is compare_s to compare_s + this old.
+HISTORY_EVERY_S = 3
 
 
 class LiveDetector:
@@ -197,11 +263,23 @@ class LiveDetector:
     the sandbar line, no clips). Without the 15 px cap, shimmer along the far
     shore got boxed too. With no score limit at all, boats were boxed 11% of
     the time for no more kites.
+
+    That still missed white kites against the far shore's skyline: of 24 the
+    user added by hand, the standout finder found none (merged with the
+    buildings, or "was there" because the skyline always stands out). Since
+    2026-12-06 evening, at the user's call, candidates are what changed
+    (method "changed"): on the replays kites were boxed 76% of the time on
+    4 Dec (from 50%) and 51% on the white-kite recording (from 6%), but palm
+    fronds, moored yachts and dark bits by dinghy sails were boxed 30% of the
+    boat recording, until the model learns them (the labelling page gets
+    these candidates too). About 20-30 crops per check instead of 2-4.
     """
 
     def __init__(self, water_path, min_score=LIVE_MIN_SCORE, compare_s=15, min_area=LIVE_MIN_AREA,
-                 min_long=LIVE_MIN_LONG, max_long=LIVE_MAX_LONG, match_px=40, model_path=None):
+                 min_long=LIVE_MIN_LONG, max_long=LIVE_MAX_LONG, match_px=40, model_path=None,
+                 method=LIVE_METHOD):
         self.water_path = water_path
+        self.method = method
         self.min_score, self.compare_s, self.match_px = min_score, compare_s, match_px
         self.min_area, self.min_long, self.max_long = min_area, min_long, max_long
         self.water, self.water_mtime = None, None
@@ -231,17 +309,27 @@ class LiveDetector:
             self.history.clear()
             self.tracks = []
 
-        current = standout(self.water.region(frame))
-        # Keep the newest mask that is at least compare_s old, plus newer ones.
+        region = self.water.region(frame)
+        if self.method == "changed":
+            current = detail(region)
+            keep, every = current.astype(np.float16), HISTORY_EVERY_S
+        else:
+            current = standout(region)
+            keep, every = was_there(current), 0
+        # Keep the newest entry that is at least compare_s old, plus newer ones.
         while len(self.history) >= 2 and self.history[1][0] <= now - self.compare_s:
             self.history.popleft()
         before = self.history[0][1] if self.history and self.history[0][0] <= now - self.compare_s else None
-        self.history.append((now, was_there(current)))
+        if not self.history or now - self.history[-1][0] >= every:
+            self.history.append((now, keep))
         if before is None:
             return False
 
-        strong = [c for c in candidates(current, before, self.water, self.max_long)
-                  if c["score"] >= self.min_score and c["area"] >= self.min_area
+        if self.method == "changed":
+            found = changed_candidates(current, before.astype(np.float32), self.water, self.max_long)
+        else:
+            found = candidates(current, before, self.water, self.max_long)
+        strong = [c for c in found if c["score"] >= self.min_score and c["area"] >= self.min_area
                   and max(c["w"], c["h"]) >= self.min_long]
         if self.model is not None and strong:
             # Centred like the labelling page's crops, which the model learned from.
