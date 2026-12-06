@@ -382,13 +382,35 @@ def save_clip(track, views):
     print("kite clip %s (%d frames, %d KB)" % (name, len(images), os.path.getsize(full) // 1024), flush=True)
     return name
 
-def draw_label(view, text, x, y, colour, scale=0.6):
-    """Text with a dark outline so it reads on bright sky and water. (x, y) is
-    its bottom-left corner, nudged to stay inside the view."""
-    (w, h), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 2)
-    x, y = min(max(x, 2), view.shape[1] - w - 2), max(y, h + 2)
-    cv2.putText(view, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), 4, cv2.LINE_AA)
-    cv2.putText(view, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, colour, 2, cv2.LINE_AA)
+# Kite boxes: a soft green (#4ade80), corner brackets rather than a full
+# box, and a small label on a dark tag. Light at full size, and the 2 px
+# corners still show on a phone, where the view is shrunk to about a third
+# (a 1 px box all but vanishes there, and JPEG washes out thin colour).
+KITE_BGR = (128, 222, 74)
+LABEL_SCALE = 0.42
+
+def shade(view, x0, y0, x1, y1, alpha=0.6):
+    """Darken a rectangle of the view (clipped to it), for a label to sit on."""
+    x0, y0 = max(x0, 0), max(y0, 0)
+    x1, y1 = min(x1, view.shape[1]), min(y1, view.shape[0])
+    if x1 > x0 and y1 > y0:
+        view[y0:y1, x0:x1] = (view[y0:y1, x0:x1] * (1 - alpha)).astype(np.uint8)
+
+def draw_label(view, text, x, y, colour, scale=LABEL_SCALE):
+    """Small text on a dark tag, readable on bright sky and water. (x, y) is
+    the tag's bottom-left corner, nudged to stay inside the view."""
+    (w, h), base = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 1)
+    pad = 3
+    x = min(max(x, 0), view.shape[1] - w - 2 * pad)
+    y = min(max(y, h + base + 2 * pad), view.shape[0])
+    shade(view, x, y - h - base - 2 * pad + 1, x + w + 2 * pad, y + 1)
+    cv2.putText(view, text, (x + pad, y - base - pad + 2), cv2.FONT_HERSHEY_SIMPLEX, scale, colour, 1, cv2.LINE_AA)
+
+def draw_corners(view, x0, y0, x1, y1, colour, length=5):
+    """The four corners of a box, 2 px thick."""
+    for cx, cy, dx, dy in ((x0, y0, 1, 1), (x1, y0, -1, 1), (x0, y1, 1, -1), (x1, y1, -1, -1)):
+        cv2.line(view, (cx, cy), (cx + dx * length, cy), colour, 2)
+        cv2.line(view, (cx, cy), (cx, cy + dy * length), colour, 2)
 
 def percent(p):
     # Never "100%": it's the model's confidence, not a certainty.
@@ -411,14 +433,15 @@ def path_in_view(track):
 # Each kite is labelled with the model's confidence ("kite" alone without a
 # model), on the public view and /preview alike.
 def draw_kites(view, kites):
-    ox, oy, pad = CROP_W.start, CROP_H.start, 10
+    ox, oy, pad = CROP_W.start, CROP_H.start, 8
     for k in kites:
         if not box_in_view(k):
             continue
         x, y = int(k["x"]) - ox, int(k["y"]) - oy
-        cv2.rectangle(view, (x - pad, y - pad), (x + k["w"] + pad, y + k["h"] + pad), (0, 255, 0), 2)
-        draw_label(view, "kite" if k.get("p") is None else "kite " + percent(k["p"]),
-                   x - pad, y - pad - 5, (0, 255, 0))
+        draw_corners(view, x - pad, y - pad, x + k["w"] + pad, y + k["h"] + pad, KITE_BGR)
+        # The tag above the box, or below it when the box is at the top edge.
+        tag_y = y - pad - 3 if y - pad - 3 >= 18 else y + k["h"] + pad + 21
+        draw_label(view, "kite" if k.get("p") is None else "kite " + percent(k["p"]), x - pad, tag_y, KITE_BGR)
 
 def draw_live(view, state):
     # Preview extras: the search area and the maybes, then the kites.
@@ -449,7 +472,7 @@ def draw_live(view, state):
         x, y = int(k["x"]) - ox, int(k["y"]) - oy
         cv2.rectangle(view, (x - pad, y - pad), (x + k["w"] + pad, y + k["h"] + pad), (0, 215, 255), 1)
         if k.get("p") is not None:
-            draw_label(view, percent(k["p"]), x - pad, y + k["h"] + pad + 16, (0, 215, 255), 0.45)
+            draw_label(view, percent(k["p"]), x - pad, y + k["h"] + pad + 18, (0, 215, 255))
     draw_kites(view, state["kites"])
 
 def crop(frame):
