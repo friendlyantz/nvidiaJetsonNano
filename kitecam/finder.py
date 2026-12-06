@@ -153,6 +153,11 @@ def candidates(now, before, water):
     return found[:MAX_PER_FRAME]
 
 
+# The live rule: what a candidate needs before the model looks at it. How
+# much it stands out (score), its size in pixels (area) and its longer side.
+LIVE_MIN_SCORE, LIVE_MIN_AREA, LIVE_MIN_LONG = 4.0, 6, 4
+
+
 class LiveDetector:
     """Kites in the live picture, checked about once a second.
 
@@ -164,18 +169,25 @@ class LiveDetector:
 
     Tuned on a 4-minute recording with several kites (2026-12-04 15:55): the
     first rule (score 6, 30 s) boxed kites 20% of the time; this one 32%, and
-    all 17 of its tracks were kites. The size limit drops riders (dark dots,
-    2x3 px); faint kites score 5-6 on an overcast day.
+    all 17 of its tracks were kites. The size limit drops most riders (dark
+    dots, 2x3 px); faint kites score 5-6 on an overcast day.
 
     With a trained model (model_path, see KiteModel), each strong candidate's
     crop also gets P(kite), and a track only counts as a kite while its crops
     average at least KITE_P. That drops the dinghy sails, hulls and masts the
     rule alone lets through on light-wind days. The model file is reloaded
     when it changes; without one, the rule alone decides.
+
+    With the model doing that, the rule was loosened from score 5, area 10,
+    long side 5 to 4, 6, 4 (2026-12-06, kitecam/train/replay.py): on the
+    kite recording kites were boxed 51% of the time instead of 45%, with two
+    more faint kites, and a 3-minute boat recording gained only a box lasting
+    a second or two. Score 3 found more faint kites but boxed a blob on the
+    sandbar for 5% of the boat recording.
     """
 
-    def __init__(self, water_path, min_score=5.0, compare_s=15, min_area=10, min_long=5,
-                 match_px=40, model_path=None):
+    def __init__(self, water_path, min_score=LIVE_MIN_SCORE, compare_s=15, min_area=LIVE_MIN_AREA,
+                 min_long=LIVE_MIN_LONG, match_px=40, model_path=None):
         self.water_path = water_path
         self.min_score, self.compare_s, self.match_px = min_score, compare_s, match_px
         self.min_area, self.min_long = min_area, min_long

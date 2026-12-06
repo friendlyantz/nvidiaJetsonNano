@@ -31,6 +31,12 @@ depends = ["setup"]
 dir = "{{config_root}}/kitecam/train"
 run = "python train.py --test-day"
 
+[tasks.replay]
+description = "Replay the synced /stream recordings through the live detector with other rule settings"
+depends = ["setup"]
+dir = "{{config_root}}/kitecam/train"
+run = "python replay.py"
+
 [tasks.train]
 description = "Train on every labelled day; writes ~/kitecam-data/models/kite.onnx"
 depends = ["setup"]

@@ -37,15 +37,15 @@ import torch.nn.functional as F
 from onnx import TensorProto, helper, numpy_helper
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from finder import CROP as SIZE, prep  # noqa: E402  (the Jetson preps crops the same way)
+from finder import CROP as SIZE, LIVE_MIN_AREA, LIVE_MIN_LONG, LIVE_MIN_SCORE, prep  # noqa: E402  (the Jetson preps crops the same way)
 
 NOT_KITE, KITE, UNSURE, RIDER, WING = 0, 1, 2, 3, 4
 JETSON_CROPS = "/srv/kitecam/data/candidates"
 
 
 def is_strong(score, area, w, h):
-    """Would the live rule box it? (finder.LiveDetector's defaults)"""
-    return score >= 5 and area >= 10 and max(w, h) >= 5
+    """Would the live rule pass it to the model? (finder.LiveDetector's defaults)"""
+    return score >= LIVE_MIN_SCORE and area >= LIVE_MIN_AREA and max(w, h) >= LIVE_MIN_LONG
 
 
 def load(data_dir):
