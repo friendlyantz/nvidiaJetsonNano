@@ -92,6 +92,9 @@ live_state = {"ready": False, "checked": 0.0, "kites": [], "maybe": [], "area": 
 # is deleted after CLIP_KEEP_S (and never more than CLIP_KEEP are kept).
 CLIPS_DIR = os.environ.get("KITECAM_CLIPS_DIR", "/srv/kitecam/data/clips")
 CLIP_MIN_HITS = 4
+# Clips stay public for a day, so they need more certainty than a live box
+# (finder.KITE_P): a paddleboard at 0.55 made one on the first day.
+CLIP_MIN_P = 0.7
 CLIP_MAX_FRAMES = 10
 CLIP_COLOURS = 64
 CLIP_KEEP_S = 24 * 3600
@@ -214,7 +217,7 @@ def detectKites():
                 if track["hits"] < 2:
                     continue
                 clip = None
-                if track["hits"] >= CLIP_MIN_HITS and finder.is_kite(track):
+                if track["hits"] >= CLIP_MIN_HITS and finder.is_kite(track, CLIP_MIN_P):
                     clip = save_clip(track, list(views))
                 log_track(db, track, clip, detector.water)
         except Exception:

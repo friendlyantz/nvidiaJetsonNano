@@ -311,9 +311,11 @@ def track_p(track):
     return round(sum(ps) / len(ps), 3) if ps else None
 
 
-def is_kite(track):
+def is_kite(track, threshold=KITE_P):
+    """A kite by the model (at least threshold on average), or any track
+    without a model."""
     p = track_p(track)
-    return p is None or p >= KITE_P
+    return p is None or p >= threshold
 
 
 def load_areas(cfg):
