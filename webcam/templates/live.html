@@ -30,6 +30,18 @@
         .clips figure { margin: 0; max-width: 100%; }
         .clips img { width: 360px; max-width: 100%; image-rendering: pixelated; border-radius: 6px; }
         .clips figcaption { text-align: center; font-size: 0.85em; margin-top: 4px; }
+        /* Today: most kites out at once per 10 minutes, first light to dusk. */
+        #today { max-width: 720px; margin: 0 auto; padding: 0 16px; }
+        #today h2 { font-size: 1em; font-weight: 600; color: #ddd; text-align: center; margin: 18px 0 4px; }
+        .strip { position: relative; }
+        .strip svg { display: block; width: 100%; overflow: visible; touch-action: pan-y; }
+        .strip svg:focus { outline: none; }
+        .strip svg:focus-visible { outline: 2px solid #666; outline-offset: 4px; border-radius: 4px; }
+        .strip text { fill: #888; font-size: 11px; font-variant-numeric: tabular-nums; }
+        .strip .tip { position: absolute; top: -6px; transform: translate(-50%, -100%);
+                      background: #262330; color: #eee; font-size: 0.8em; padding: 4px 8px;
+                      border-radius: 6px; white-space: nowrap; pointer-events: none; }
+        .strip .tip b { font-weight: 600; }
         footer.links { text-align: center; font-size: 0.85em; margin: 28px 16px 12px; }
         footer.links a { color: #ccc; }
         p { text-align: center; font-size: 0.9em; }
@@ -45,6 +57,14 @@
         <img id="fade" alt="" aria-hidden="true">
     </div>
     <p><a class="button" href="https://ko-fi.com/friendlyantz" target="_blank" rel="noopener">🍺 Buy the janitor a beer</a></p>
+    <section id="today" hidden>
+        <h2>Today</h2>
+        <p id="todaytext"></p>
+        <div class="strip">
+            <svg id="strip" role="img" tabindex="0"></svg>
+            <div class="tip" id="tip" aria-live="polite" hidden></div>
+        </div>
+    </section>
     <section id="kites" hidden>
         <h2>Recent kiters</h2>
         <p id="lastkite"></p>
@@ -94,6 +114,7 @@
             // Same 30 s slot for every viewer, so Cloudflare serves one cached copy.
             var slot = Math.floor(Date.now() / ({{ recent_s }} * 1000));
             fetch('/kites/recent.js?t=' + slot).then(function (r) { return r.json(); }).then(function (d) {
+                drawToday(d.today);
                 var box = document.getElementById('kites');
                 if (!d.clips.length) { box.hidden = true; return; }
                 document.getElementById('lastkite').textContent = 'Last kiter spotted ' + ago(d.clips[0].at) + '.';
@@ -114,6 +135,115 @@
                 box.hidden = false;
             }).catch(function () {});
         }
+
+        // Today: the most kites out at once in each bin (10 minutes), first
+        // light to dusk, from the same JSON as the clips. One bar per bin;
+        // hover, tap or the arrow keys show a bin's count.
+        var today = null, hover = -1;
+        var strip = document.getElementById('strip');
+        var tip = document.getElementById('tip');
+        var ONGOING_S = 15 * 60;  // a session this recent is still on
+        function el(name, attrs, parent) {
+            var e = document.createElementNS('http://www.w3.org/2000/svg', name);
+            for (var k in attrs) e.setAttribute(k, attrs[k]);
+            parent.appendChild(e);
+            return e;
+        }
+        function kites(n) { return n === 1 ? '1 kite' : n + ' kites'; }
+        function most(t) { return Math.max.apply(null, t.peaks); }
+        // A column with a 4px rounded top and a square foot.
+        function bar(x, y, w, h) {
+            var r = Math.min(4, w / 2, h);
+            return 'M' + x + ',' + (y + h) + 'V' + (y + r) + 'Q' + x + ',' + y + ' ' + (x + r) + ',' + y +
+                   'H' + (x + w - r) + 'Q' + (x + w) + ',' + y + ' ' + (x + w) + ',' + (y + r) + 'V' + (y + h) + 'Z';
+        }
+        function drawToday(t) {
+            today = t;
+            document.getElementById('today').hidden = !t;
+            if (!t) return;
+            var now = Date.now() / 1000;
+            var parts = t.sessions.map(function (s) {
+                return now - s[1] < ONGOING_S ? 'since ' + clock(s[0]) : clock(s[0]) + '–' + clock(s[1]);
+            });
+            var when = parts.length > 1 ? parts.slice(0, -1).join(', ') + ' and ' + parts[parts.length - 1] : parts[0];
+            var n = most(t);
+            var text = 'Kiters out ' + when + (n > 1 ? ' · up to ' + n + ' at once' : '') + '.';
+            document.getElementById('todaytext').textContent = text;
+            strip.setAttribute('aria-label', text + ' Chart: most kites out at once in each ' +
+                Math.round(t.bin / 60) + ' minutes, ' + clock(t.from) + ' to ' + clock(t.to) + '.');
+            render();
+        }
+        function render() {
+            var t = today;
+            if (!t) return;
+            var W = strip.parentNode.clientWidth, TOP = 16, H = 48, AXIS = 18, base = TOP + H;
+            var bins = Math.round((t.to - t.from) / t.bin), slot = W / bins;
+            var bw = Math.min(slot - (slot >= 6 ? 2 : 1), 24), n = most(t), scale = Math.max(n, 3);
+            strip.setAttribute('viewBox', '0 0 ' + W + ' ' + (base + AXIS));
+            strip.setAttribute('height', base + AXIS);
+            strip.textContent = '';
+            if (hover >= 0) el('rect', { x: hover * slot, y: 0, width: slot, height: base, rx: 3, fill: '#ffffff14' }, strip);
+            // The baseline, fainter for the rest of the day still to come.
+            var past = t.peaks.length * slot;
+            el('line', { x1: 0, x2: past, y1: base + 0.5, y2: base + 0.5, stroke: '#444' }, strip);
+            if (past < W) el('line', { x1: past, x2: W, y1: base + 0.5, y2: base + 0.5, stroke: '#262626' }, strip);
+            var labelled = false;
+            t.peaks.forEach(function (p, i) {
+                if (!p) return;
+                var h = Math.max(2, Math.round(p / scale * H)), x = i * slot + (slot - bw) / 2;
+                el('path', { d: bar(x, base - h, bw, h), fill: '#4ade80' }, strip);
+                if (p === n && !labelled) {  // the busiest bin carries its count
+                    labelled = true;
+                    el('text', { x: x + bw / 2, y: base - h - 4, 'text-anchor': 'middle' }, strip).textContent = p;
+                }
+            });
+            // Every third hour along the bottom.
+            var d = new Date(t.from * 1000);
+            d.setMinutes(0, 0, 0);
+            for (; d.getTime() / 1000 <= t.to; d.setHours(d.getHours() + 1)) {
+                var at = d.getTime() / 1000;
+                if (at < t.from || d.getHours() % 3) continue;
+                var x = (at - t.from) / (t.to - t.from) * W;
+                el('text', { x: x, y: base + 14, 'text-anchor': x < 16 ? 'start' : x > W - 16 ? 'end' : 'middle' }, strip)
+                    .textContent = d.toLocaleTimeString([], { hour: 'numeric' });
+            }
+        }
+        function show(i) {
+            if (!today || i < 0 || i >= today.peaks.length) return hide();
+            var p = today.peaks[i], at = today.from + i * today.bin;
+            if (i !== hover) { hover = i; render(); }
+            tip.textContent = '';
+            var b = document.createElement('b');
+            b.textContent = p ? kites(p) + (p > 1 ? ' at once' : '') : 'none spotted';
+            tip.appendChild(b);
+            tip.appendChild(document.createTextNode(' · ' + clock(at) + '–' + clock(at + today.bin)));
+            tip.hidden = false;
+            var W = strip.parentNode.clientWidth, half = tip.offsetWidth / 2;
+            var x = (i + 0.5) * W / Math.round((today.to - today.from) / today.bin);
+            tip.style.left = Math.min(Math.max(x, half), W - half) + 'px';
+        }
+        function hide() {
+            tip.hidden = true;
+            if (hover >= 0) { hover = -1; render(); }
+        }
+        function pick(e) {
+            var r = strip.getBoundingClientRect();
+            show(Math.floor((e.clientX - r.left) / r.width * Math.round((today.to - today.from) / today.bin)));
+        }
+        strip.addEventListener('pointermove', pick);
+        strip.addEventListener('pointerdown', pick);
+        // A mouse leaving hides it; a tap's count stays until a tap elsewhere.
+        strip.addEventListener('pointerleave', function (e) { if (e.pointerType === 'mouse') hide(); });
+        document.addEventListener('pointerdown', function (e) { if (!strip.contains(e.target)) hide(); });
+        strip.addEventListener('focus', function () { if (today) show(hover >= 0 ? hover : today.peaks.length - 1); });
+        strip.addEventListener('blur', hide);
+        strip.addEventListener('keydown', function (e) {
+            if (!today || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+            e.preventDefault();
+            show(Math.min(Math.max(hover + (e.key === 'ArrowLeft' ? -1 : 1), 0), today.peaks.length - 1));
+        });
+        window.addEventListener('resize', render);
+
         loadKites();
         setInterval(loadKites, {{ recent_s }} * 1000);
         document.addEventListener('visibilitychange', loadKites);

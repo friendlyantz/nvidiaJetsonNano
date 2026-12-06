@@ -53,6 +53,21 @@ def is_daylight(config_path, when=None, above=DAYLIGHT_ELEVATION):
     return loc is None or elevation(loc[0], loc[1], when) >= above
 
 
+def light_span(config_path, above, when=None):
+    """(first light, dusk) on the local day of Unix time when (default now),
+    to the minute: when the sun is above `above` degrees. None without a
+    location, or if it isn't that day."""
+    loc = location(config_path)
+    if loc is None:
+        return None
+    lt = time.localtime(time.time() if when is None else when)
+    midnight = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+    up = [m for m in range(24 * 60) if elevation(loc[0], loc[1], midnight + m * 60) >= above]
+    if not up:
+        return None
+    return midnight + up[0] * 60, midnight + (up[-1] + 1) * 60
+
+
 def next_light(config_path, above, when=None):
     """When the sun next rises past above degrees (Unix time, to the minute),
     or None without a location."""

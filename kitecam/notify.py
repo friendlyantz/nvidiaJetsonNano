@@ -75,18 +75,26 @@ def peak(tracks):
     return most
 
 
+def sessions(tracks):
+    """Tracks (oldest first) in sessions: lists of tracks with less than
+    SESSION_GAP_S between one and the next."""
+    out = []
+    end = None
+    for t in tracks:
+        if end is None or t[0] - end >= SESSION_GAP_S:
+            out.append([])
+        out[-1].append(t)
+        end = t[1] if end is None else max(end, t[1])
+    return out
+
+
 def due(tracks, now, state):
     """("start" or "busy", the kite tracks of the last WINDOW_S) if a message
     is due, else None. tracks: the last day's kite tracks, oldest first;
     state: what was sent."""
     if not tracks:
         return None
-    # Sessions: tracks with less than SESSION_GAP_S between them.
-    start = end = None
-    for s, e, _ in tracks:
-        if end is None or s - end >= SESSION_GAP_S:
-            start = s
-        end = e if end is None else max(end, e)
+    start = sessions(tracks)[-1][0][0]
     last_sent = state.get("last_sent", 0)
     recent = [t for t in tracks if t[1] >= now - WINDOW_S]
     if len(recent) < MIN_TRACKS or now - last_sent < MIN_APART_S:

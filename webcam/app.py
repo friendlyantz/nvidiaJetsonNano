@@ -22,6 +22,7 @@ from flask import Response, Flask, abort, jsonify, redirect, render_template, re
 KITECAM_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "kitecam")
 sys.path.insert(0, KITECAM_DIR)
 import finder
+import notify
 import sun
 
 # Latest frame as JPEG bytes, encoded once and shared by every viewer.
@@ -113,6 +114,11 @@ CLIP_KEEP = 1000
 CLIP_PRUNE_EVERY_S = 600
 RECENT_SHOWN = 3
 clips_lock = threading.Lock()
+
+# The "Today" strip on the public page: the most kites out at once in each
+# TODAY_BIN_S, from first light to dusk, sent with the recent clips.
+TODAY_BIN_S = 600
+today_cache = {"slot": None, "value": None, "day": None, "span": None}
 
 # Every track seen in 2+ checks, for working out the spot's conditions: where
 # kiters ride, how fast, whether they jump. Path points are
@@ -745,17 +751,65 @@ def preview_status():
     response.headers["Cache-Control"] = "no-store"
     return response
 
-# The newest kite clips for the public page. Served as .js because Cloudflare
-# caches by file extension and leaves .json alone; the page asks for the
-# current 30 s slot (?t=), like the image, so every viewer shares one copy.
+def camera_day(now):
+    """(first light, dusk) today, when the camera is up; 06:00-21:00 without
+    a location. Worked out once a day."""
+    day = time.strftime("%Y-%m-%d", time.localtime(now))
+    if today_cache["day"] != day:
+        span = sun.light_span(CONFIG_PATH, sun.CAMERA_ELEVATION, now)
+        if span is None:
+            lt = time.localtime(now)
+            midnight = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+            span = (midnight + 6 * 3600, midnight + 21 * 3600)
+        today_cache["day"], today_cache["span"] = day, span
+    return today_cache["span"]
+
+def today_kites(now):
+    """Today's kiting so far, or None if there's been none.
+
+    Counted like the ntfy messages and Bora (notify.py's bar), so all three
+    agree. Only sessions of notify.MIN_TRACKS+ tracks count: a single track
+    the model lets through would otherwise sit on the page all day.
+      from, to: the day's axis (first light to dusk), on TODAY_BIN_S marks
+      peaks: the most kites out at once in each bin, up to now
+      sessions: [start, end, most at once] of each session"""
+    lt = time.localtime(now)
+    midnight = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+    try:
+        tracks = [t for t in notify.kite_tracks(TRACKS_DB, midnight) if t[0] <= now]
+    except sqlite3.Error:
+        return None  # no tracks.db yet
+    found = [s for s in notify.sessions(tracks) if len(s) >= notify.MIN_TRACKS]
+    if not found:
+        return None
+    tracks = [t for s in found for t in s]
+    first, last = camera_day(now)
+    first = int(min(first, tracks[0][0]) // TODAY_BIN_S * TODAY_BIN_S)
+    last = int(-(-max(last, max(t[1] for t in tracks)) // TODAY_BIN_S) * TODAY_BIN_S)
+    peaks = []
+    for b in range(first, int(min(now, last - 1)) + 1, TODAY_BIN_S):
+        inside = [(max(s, b), min(e, b + TODAY_BIN_S)) for s, e, _ in tracks if s < b + TODAY_BIN_S and e > b]
+        peaks.append(notify.peak(inside))
+    return {"from": first, "to": last, "bin": TODAY_BIN_S, "peaks": peaks,
+            "sessions": [[int(s[0][0]), int(max(t[1] for t in s)), notify.peak(s)] for s in found]}
+
+# The newest kite clips and today's strip for the public page. Served as .js
+# because Cloudflare caches by file extension and leaves .json alone; the
+# page asks for the current 30 s slot (?t=), like the image, so every viewer
+# shares one copy.
 @app.route("/kites/recent.js")
 def recent_kites():
     off = off_slot(RECENT_EVERY_S, 2)
     if off:
         return off
-    clips = [c for c in recent_clips if c["at"] >= time.time() - CLIP_KEEP_S][:RECENT_SHOWN]
+    now = time.time()
+    slot = int(now // RECENT_EVERY_S)
+    if today_cache["slot"] != slot:
+        today_cache["value"], today_cache["slot"] = today_kites(now), slot
+    clips = [c for c in recent_clips if c["at"] >= now - CLIP_KEEP_S][:RECENT_SHOWN]
     body = json.dumps({"clips": [{"url": "/kites/" + c["file"], "at": c["at"], "seconds": c["seconds"]}
-                                 for c in clips]})
+                                 for c in clips],
+                       "today": today_cache["value"]})
     return Response(body, mimetype="application/json",
                     headers={"Cache-Control": "public, max-age=%d" % RECENT_EVERY_S})
 
