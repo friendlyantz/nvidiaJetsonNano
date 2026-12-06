@@ -97,7 +97,9 @@ LIVE_SETTLE_S = 60
 WATER_PATH = os.path.join(KITECAM_DIR, "water.json")
 # Location for sunrise/sunset (and the wind station), on the Jetson only.
 CONFIG_PATH = os.environ.get("KITECAM_CONFIG", "/srv/kitecam/config.json")
-latest_raw = None    # newest full-sensor frame, read by the detector
+# The newest full-sensor frame and its public view, set together so the
+# detector never pairs a frame with the next one's view.
+latest_frames = None
 latest_view = None   # newest public view (cropped, with text), before JPEG
 camera_started = None
 live_state = {"ready": False, "checked": 0.0, "kites": [], "maybe": [], "area": None}
@@ -211,7 +213,7 @@ def sleeping_view():
 def runCamera():
     """Open the camera and publish frames until it gets dark, a stop is
     requested or the camera fails; always release it. Returns frames read."""
-    global latest_raw, latest_view, camera_started
+    global latest_frames, latest_view, camera_started
     # Video capturing from OpenCV
     video_capture = cv2.VideoCapture(GSTREAMER_PIPELINE, cv2.CAP_GSTREAMER)
     frames = 0
@@ -221,13 +223,13 @@ def runCamera():
         # Releasing matters: a process that dies holding the camera leaves
         # nvargus-daemon stuck ("Failed to create CameraProvider").
         video_capture.release()
-        latest_raw = None      # the detector waits for new frames...
+        latest_frames = None   # the detector waits for new frames...
         camera_started = None  # ...and for auto-exposure to settle again
         print("camera released", flush=True)
     return frames
 
 def cameraLoop(video_capture):
-    global latest_raw, latest_view, camera_started
+    global latest_frames, latest_view, camera_started
     frames = 0
     # First sample after one interval: frames are washed out for about a
     # minute after start while auto-exposure settles.
@@ -239,7 +241,6 @@ def cameraLoop(video_capture):
         frames += 1
         if camera_started is None:
             camera_started = time.time()
-        latest_raw = raw
 
         if time.time() - last_sample >= SAMPLE_INTERVAL_S:
             # No training frames after dark: there's nothing to see.
@@ -250,13 +251,12 @@ def cameraLoop(video_capture):
         frame = crop(raw)
         watermark(frame)
         latest_view = frame
-        state = live_state
-        # Boxes only while detection is running, so a stalled detector never
-        # leaves a stale box behind. Samples above stay box-free.
-        if PUBLIC_KITE_BOXES and state["kites"] and time.time() - state["checked"] < 5:
-            frame = frame.copy()
-            draw_kites(frame, state["kites"])
-        publish_frame(frame)
+        latest_frames = (raw, frame)
+        # While kites are boxed, the detector publishes the frames it checked
+        # (publish_boxed): boxes drawn on this newer frame would be from a
+        # frame a second or two older, off a moving kite by up to ~50 px.
+        if not public_boxes(live_state):
+            publish_frame(frame)
 
         key = cv2.waitKey(30) & 0xff
         if key == 27:
@@ -275,8 +275,8 @@ def detectKites():
         if time.time() - pruned >= CLIP_PRUNE_EVERY_S:
             pruned = time.time()
             prune_clips(pruned)
-        raw, view, started = latest_raw, latest_view, camera_started
-        if raw is None:
+        frames, started = latest_frames, camera_started
+        if frames is None:
             # Camera asleep (or starting): start afresh when it's back, so
             # the morning is never compared with last night's frames.
             detector = None
@@ -296,12 +296,15 @@ def detectKites():
         if detector is None:
             detector = finder.LiveDetector(WATER_PATH, model_path=finder.MODEL_PATH)
         try:
+            raw, view = frames
             now = time.time()
             ready = detector.update(raw, now)
             views.append((now, view))
             live_state = {"ready": ready, "checked": time.time(), "kites": detector.kites(),
                           "maybe": detector.maybe(), "area": detector.water.polygon,
-                          "zones": detector.water.zones, "areas": detector.water.areas}
+                          "zones": detector.water.zones, "areas": detector.water.areas,
+                          "view": view}
+            publish_boxed(live_state)
             for track in detector.ended:
                 p = finder.track_p(track)
                 if track["hits"] < 2 or (p is not None and p < LOG_MIN_P):
@@ -461,6 +464,25 @@ def draw_kites(view, kites):
         # The tag above the box, or below it when the box is at the top edge.
         tag_y = y - pad - 3 if y - pad - 3 >= 18 else y + k["h"] + pad + 21
         draw_label(view, "kite" if k.get("p") is None else "kite " + percent(k["p"]), x - pad, tag_y, KITE_BGR)
+
+def public_boxes(state):
+    """The kites to box on the public view: none while detection isn't
+    running, so a stalled detector never leaves a stale box behind."""
+    if not PUBLIC_KITE_BOXES or time.time() - state["checked"] >= 5:
+        return []
+    return [k for k in state["kites"] if box_in_view(k)]
+
+def publish_boxed(state):
+    """Publish the frame the detector just checked, with its kites boxed, so
+    each box sits on its kite. Meanwhile the camera loop holds its newer
+    frames back, so the view runs at the check rate (~1 s) and about half a
+    second behind while kites are boxed. A kite missed this check keeps its
+    box for one more, where it was last seen."""
+    kites = public_boxes(state)
+    if kites:
+        frame = state["view"].copy()
+        draw_kites(frame, kites)
+        publish_frame(frame)
 
 def draw_live(view, state):
     # Preview extras: the search area and the maybes, then the kites.
@@ -740,7 +762,11 @@ def preview():
 def preview_image():
     if not from_lan():
         abort(403)
-    view, state = latest_view, live_state
+    state = live_state
+    # The frame the detector checked, so the boxes line up; else the newest.
+    view = state.get("view") if time.time() - state["checked"] < 5 else None
+    if view is None:
+        view = latest_view
     if view is None:
         abort(503)
     view = view.copy()
