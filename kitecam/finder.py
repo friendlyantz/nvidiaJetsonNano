@@ -216,7 +216,7 @@ def find_changed(frame, prev, water, max_side=None, limit=200):
 
 # The live rule: what a candidate needs before the model looks at it. How
 # much it stands out (score), its size in pixels (area) and its longer side.
-LIVE_MIN_SCORE, LIVE_MIN_AREA, LIVE_MIN_LONG = 2.0, 4, 3
+LIVE_MIN_SCORE, LIVE_MIN_AREA, LIVE_MIN_LONG = 1.5, 4, 3
 # No kite seen so far is longer than about 10 px; longer blobs are shimmer
 # along the far shore, which the model mistakes for kites.
 LIVE_MAX_LONG = 15
@@ -279,6 +279,14 @@ class LiveDetector:
     fronds, moored yachts and dark bits by dinghy sails were boxed 30% of the
     boat recording, until the model learns them (the labelling page gets
     these candidates too). About 20-30 crops per check instead of 2-4.
+
+    The camera now runs 2 stops darker (webcam/app.py EXPOSURE_EV), so kites
+    stand out less, and the score went from 2 to 1.5 (2026-12-07). On a 5-
+    minute kite recording at the new exposure, kites were boxed 32% of the
+    time instead of 24%; most of the 7 added tracks were kites, one a lamp
+    post. The boat recording (old exposure) went from 1% to 5%, with one clip
+    of a sail's edge. Score 1 boxed kites 39% but boats 7%, with ~10 crops a
+    check.
     """
 
     def __init__(self, water_path, min_score=LIVE_MIN_SCORE, compare_s=15, min_area=LIVE_MIN_AREA,
