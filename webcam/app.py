@@ -405,9 +405,9 @@ def save_clip(track, views):
     return name
 
 # Kite boxes: a soft green (#4ade80), corner brackets rather than a full
-# box, and a small label on a dark tag. Light at full size, and the 2 px
-# corners still show on a phone, where the view is shrunk to about a third
-# (a 1 px box all but vanishes there, and JPEG washes out thin colour).
+# box, and a small label on a dark tag. 1 px corners, at the user's request
+# (2 px looked heavy); on a phone, where the view is shrunk to about a
+# third, the label shows where the kite is.
 KITE_BGR = (128, 222, 74)
 LABEL_SCALE = 0.42
 
@@ -429,10 +429,10 @@ def draw_label(view, text, x, y, colour, scale=LABEL_SCALE):
     cv2.putText(view, text, (x + pad, y - base - pad + 2), cv2.FONT_HERSHEY_SIMPLEX, scale, colour, 1, cv2.LINE_AA)
 
 def draw_corners(view, x0, y0, x1, y1, colour, length=5):
-    """The four corners of a box, 2 px thick."""
+    """The four corners of a box, 1 px thick."""
     for cx, cy, dx, dy in ((x0, y0, 1, 1), (x1, y0, -1, 1), (x0, y1, 1, -1), (x1, y1, -1, -1)):
-        cv2.line(view, (cx, cy), (cx + dx * length, cy), colour, 2)
-        cv2.line(view, (cx, cy), (cx, cy + dy * length), colour, 2)
+        cv2.line(view, (cx, cy), (cx + dx * length, cy), colour, 1)
+        cv2.line(view, (cx, cy), (cx, cy + dy * length), colour, 1)
 
 def percent(p):
     # Never "100%": it's the model's confidence, not a certainty.
