@@ -88,17 +88,19 @@ live_state = {"ready": False, "checked": 0.0, "kites": [], "maybe": [], "area": 
 
 # A short looping GIF of each kite seen in at least CLIP_MIN_HITS checks, cut
 # from the public view. The newest few show on the public page; each file
-# never changes, so Cloudflare caches it for good. Clips are short-term: each
+# never changes, so Cloudflare caches it for good. Each clip
 # is deleted after CLIP_KEEP_S (and never more than CLIP_KEEP are kept).
 CLIPS_DIR = os.environ.get("KITECAM_CLIPS_DIR", "/srv/kitecam/data/clips")
 CLIP_MIN_HITS = 4
-# Clips stay public for a day, so they need more certainty than a live box
+# Clips stay public for days, so they need more certainty than a live box
 # (finder.KITE_P): a paddleboard at 0.55 made one on the first day.
 CLIP_MIN_P = 0.7
 CLIP_MAX_FRAMES = 10
 CLIP_COLOURS = 64
-CLIP_KEEP_S = 24 * 3600
-CLIP_KEEP = 300
+# A week, so "Recent kiters" still has something during a flat spell. With
+# the model, only confident kites get clips: tens a day at most.
+CLIP_KEEP_S = 7 * 24 * 3600
+CLIP_KEEP = 1000
 CLIP_PRUNE_EVERY_S = 600
 RECENT_SHOWN = 3
 clips_lock = threading.Lock()
