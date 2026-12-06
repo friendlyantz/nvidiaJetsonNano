@@ -53,6 +53,7 @@ Only these paths answer through the tunnel (`PUBLIC_PATHS` / `PUBLIC_CLIP` in `a
 | `:5000/preview` | public view about once a second with green (confirmed) and yellow (maybe, or turned down by the model) boxes, each with the model's P(kite); search area, zones, areas, status and latest station wind |
 | `:5000/tracks.json` | latest 50 tracks summarised |
 | `:5001/` | labelling page: tap kite / rider / wing / unsure, Save = rest not kite; the crops the live model is least sure about come first (P nearest 0.5, shown on each crop; rescored after each deploy); review mode ("not kite", sorted by score); per-day "nobody kiting" button; **Show search area** (`/area.jpg`) |
+| `:5001/add` | add a kite the finder missed (white kites against the far shore, mostly): click it on a recent sample at full size (zoom, step back a minute at a time), pick kite / rider / wing / unsure, save. Saved like a labelled candidate (`added` = 1, a nominal 4×4 box); a click within 6 px of a finder candidate relabels that one instead |
 | `:5001/tracks` | Tracks page: day map of tracks coloured by station wind, kites per 10 min stacked by zone, wind chart on the same time axis, tables |
 
 ## 6. Data pipeline (files under `/srv/kitecam/`)

@@ -6,7 +6,9 @@ webcam/app.py saves, keeps a small crop of every candidate and lists them in a
 SQLite database. The page shows the crops: tap the kites, save, and everything
 else on the page counts as not a kite. Those labels train the kite model.
 Once a model is live, it scores each unlabelled crop and the page shows the
-ones it is least sure about first: those labels teach it the most.
+ones it is least sure about first: those labels teach it the most. Kites the
+finder misses (white ones against the far shore, mostly) can be added by hand
+on /add: click one on a recent sample and its crop is saved, labelled.
 
 It never touches the camera, so it can be restarted at any time.
 """
@@ -46,6 +48,13 @@ SCORE_BATCH = 64
 # To tell what's new, the previous sample must be about a minute old.
 MAX_GAP_S = 150
 PAGE_SIZE = 48
+# /add: how many recent samples it can step back through, the box an added
+# kite gets (its real size isn't known), and how close a click must be to a
+# candidate the finder already has to relabel that one instead.
+ADD_SAMPLES = 30
+ADD_BOX = 4
+ADD_SNAP_PX = 6
+SAMPLE_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}/\d{6}(_band_\d+_\d+)?\.jpg$")
 
 # RIDER: a person in the water, usually the dark spot below-left of a kite.
 # WING: a handheld wing or sail at the rider (wing foilers, windsurfers). A
@@ -103,7 +112,8 @@ CREATE TABLE IF NOT EXISTS candidates (
     label INTEGER,
     labelled_at TEXT,
     kite_p REAL,    -- the model's P(kite), for unlabelled crops; NULL without a model
-    p_model INTEGER -- st_mtime_ns of the model file that gave kite_p
+    p_model INTEGER, -- st_mtime_ns of the model file that gave kite_p
+    added INTEGER   -- 1: added by hand on /add (the finder missed it)
 );
 CREATE INDEX IF NOT EXISTS candidates_todo ON candidates (label, busy, taken);
 """
@@ -121,7 +131,7 @@ def connect():
 def migrate(conn):
     """Columns added since the table was first made."""
     have = [r[1] for r in conn.execute("PRAGMA table_info(candidates)")]
-    for name, kind in (("kite_p", "REAL"), ("p_model", "INTEGER")):
+    for name, kind in (("kite_p", "REAL"), ("p_model", "INTEGER"), ("added", "INTEGER")):
         if name not in have:
             conn.execute("ALTER TABLE candidates ADD COLUMN %s %s" % (name, kind))
     conn.commit()
@@ -631,6 +641,110 @@ def save_labels():
         conn.executemany("UPDATE candidates SET label = ?, labelled_at = ? WHERE id = ?", updates)
         conn.commit()
     return jsonify(saved=len(updates))
+
+
+def recent_samples(n):
+    """The newest n samples, oldest first, leaving out one still being written."""
+    days = sorted(d for d in os.listdir(SAMPLES_DIR) if re.match(r"^\d{4}-\d{2}-\d{2}$", d))[-2:]
+    files = sorted(f for d in days for f in glob.glob(os.path.join(SAMPLES_DIR, d, "*.jpg")))
+    return [f for f in files if time.time() - os.path.getmtime(f) >= 10][-n:]
+
+
+def band_origin(path):
+    """Where a sample's top-left pixel sits in the full frame."""
+    m = finder.BAND_NAME.search(path)
+    return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+
+
+@app.route("/add")
+def add_page():
+    """A recent sample at full size: click a kite the finder missed."""
+    files = recent_samples(ADD_SAMPLES)
+    if not files:
+        abort(404)
+    back = min(max(0, request.args.get("back", 0, type=int)), len(files) - 1)
+    path = files[-1 - back]
+    x0, y0 = band_origin(path)
+    with closing(connect()) as conn:
+        marks = conn.execute("SELECT id, x, y, w, h, label, added FROM candidates WHERE frame = ?",
+                             (path,)).fetchall()
+    taken = taken_at(path)
+    with open(WATER_PATH) as f:
+        water_box = cv2.boundingRect(np.array(json.load(f)["polygon"], np.int32))
+    return render_template("add.html", sample=os.path.relpath(path, SAMPLES_DIR), x0=x0, y0=y0,
+                           water_box=[int(v) for v in water_box],
+                           taken=taken.strftime("%Y-%m-%d %H:%M:%S"),
+                           minutes_ago=int((datetime.datetime.now() - taken).total_seconds() // 60),
+                           back=back, oldest=len(files) - 1, marks=[dict(m) for m in marks])
+
+
+@app.route("/sample/<day>/<name>")
+def sample_image(day, name):
+    rel = day + "/" + name
+    path = os.path.join(SAMPLES_DIR, rel)
+    if not SAMPLE_NAME.match(rel) or not os.path.exists(path):
+        abort(404)
+    return send_file(path, mimetype="image/jpeg", max_age=3600)
+
+
+@app.route("/add", methods=["POST"])
+def add_kite():
+    """Save the spot clicked on a sample (full-frame x, y) with its label,
+    like a labelled candidate. A click on a candidate the finder already has
+    relabels that one."""
+    data = request.get_json(force=True) or {}
+    rel = str(data.get("sample", ""))
+    label = {"kite": KITE, "rider": RIDER, "wing": WING, "unsure": UNSURE}.get(data.get("label"))
+    path = os.path.join(SAMPLES_DIR, rel)
+    if not SAMPLE_NAME.match(rel) or label is None or not os.path.exists(path):
+        abort(400)
+    try:
+        cx, cy = int(data["x"]), int(data["y"])
+    except (KeyError, TypeError, ValueError):
+        abort(400)
+    frame = finder.load_frame(path)
+    taken = taken_at(path)
+    if frame is None or taken is None or not (0 <= cx < frame.shape[1] and 0 <= cy < frame.shape[0]):
+        abort(400)
+
+    with closing(connect()) as conn:
+        near = conn.execute(
+            "SELECT id FROM candidates WHERE frame = ? AND ABS(x + w / 2 - ?) <= ? AND ABS(y + h / 2 - ?) <= ?"
+            " ORDER BY (x + w / 2 - ?) * (x + w / 2 - ?) + (y + h / 2 - ?) * (y + h / 2 - ?) LIMIT 1",
+            (path, cx, ADD_SNAP_PX, cy, ADD_SNAP_PX, cx, cx, cy, cy)).fetchone()
+    if near is not None:
+        with db_lock, closing(connect()) as conn:
+            conn.execute("UPDATE candidates SET label = ?, labelled_at = ? WHERE id = ?",
+                         (label, now_text(), near["id"]))
+            conn.commit()
+        return jsonify(id=near["id"], relabelled=True)
+
+    # The sample before it, for the "a minute earlier" inset.
+    samples = sorted(glob.glob(os.path.join(SAMPLES_DIR, "*", "*.jpg")))
+    i = samples.index(path) if path in samples else 0
+    prev_path = samples[i - 1] if i > 0 else path
+    before = finder.load_frame(prev_path)
+    if before is None:
+        prev_path, before = path, frame
+    # How much it stands out to the finder, for the record (white kites score low).
+    win_x, win_y = max(cx - 32, 0), max(cy - 32, 0)
+    standout = finder.standout(frame[win_y:cy + 32, win_x:cx + 32])
+    lx, ly = cx - win_x, cy - win_y
+    score = round(float(standout[max(ly - 3, 0):ly + 4, max(lx - 3, 0):lx + 4].max()), 2)
+
+    stem = os.path.join(CROPS_DIR, taken.strftime("%Y-%m-%d"), "%s_%d_%d_added" % (taken.strftime("%H%M%S"), cx, cy))
+    os.makedirs(os.path.dirname(stem), exist_ok=True)
+    cv2.imwrite(stem + ".png", finder.crop(frame, cx, cy))
+    cv2.imwrite(stem + "_prev.png", finder.crop(before, cx, cy))
+    half = ADD_BOX // 2
+    with db_lock, closing(connect()) as conn:
+        cid = conn.execute(
+            "INSERT INTO candidates (frame, prev_frame, taken, x, y, w, h, area, score, busy, crop, prev_crop,"
+            " label, labelled_at, added) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 1)",
+            (path, prev_path, taken.strftime("%Y-%m-%d %H:%M:%S"), cx - half, cy - half, ADD_BOX, ADD_BOX,
+             ADD_BOX * ADD_BOX, score, stem + ".png", stem + "_prev.png", label, now_text())).lastrowid
+        conn.commit()
+    return jsonify(id=cid, relabelled=False, score=score)
 
 
 @app.route("/no-kites", methods=["POST"])

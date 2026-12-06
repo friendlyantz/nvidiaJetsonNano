@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Add a kite</title>
+    <style>
+        :root { --bg: #111; --panel: #1c1c1c; --text: #ddd; --muted: #888;
+                --kite: #2fbf71; --rider: #4a9eff; --wing: #9085e9; --unsure: #e0a526; --found: #aaa; }
+        body { margin: 0; padding: 16px; background: var(--bg); color: var(--text);
+               font-family: system-ui, sans-serif; }
+        h1 { font-size: 1.2em; margin: 0 0 8px; }
+        .help, .stats { color: var(--muted); font-size: 0.9em; margin: 4px 0; }
+        .stats b { color: var(--text); }
+        a.nav { color: var(--text); }
+        .tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 10px 0; }
+        button { font-size: 0.9em; padding: 0.35em 0.8em; border-radius: 6px; cursor: pointer;
+                 background: var(--panel); color: var(--text); border: 1px solid #444; }
+        button.on { border-color: var(--text); }
+        button.save { font-size: 1.05em; font-weight: 600; padding: 0.55em 1.2em; border: 0;
+                      background: var(--kite); color: #000; }
+        button:disabled { opacity: 0.4; cursor: default; }
+        .scroll { overflow: auto; max-height: 70vh; border: 1px solid #333; border-radius: 6px; }
+        .stage { position: relative; cursor: crosshair; }
+        .stage img { display: block; width: 100%; image-rendering: pixelated; }
+        .mark { position: absolute; border: 1px solid var(--found); pointer-events: none; }
+        .mark.kite { border-color: var(--kite); }
+        .mark.rider { border-color: var(--rider); }
+        .mark.wing { border-color: var(--wing); }
+        .mark.unsure { border-color: var(--unsure); }
+        .mark.pending { border: 2px solid #ff3b3b; }
+        .panel { position: sticky; bottom: 0; background: var(--bg); padding: 10px 0;
+                 display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+        canvas { width: 128px; height: 128px; image-rendering: pixelated; border: 1px solid #333;
+                 border-radius: 4px; background: var(--panel); }
+        .labels label { margin-right: 10px; white-space: nowrap; }
+        .added { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+        .added img { width: 96px; height: 96px; image-rendering: pixelated; border-radius: 4px;
+                     border: 2px solid var(--kite); }
+        .added img.rider { border-color: var(--rider); }
+        .added img.wing { border-color: var(--wing); }
+        .added img.unsure { border-color: var(--unsure); }
+    </style>
+</head>
+<body>
+    <h1>Add a kite the finder missed</h1>
+    <p class="help">
+        Click a kite on the picture (or a rider or wing), check the close-up, pick what it is and
+        save. It's saved like a labelled candidate, so the next <code>mise run retrain</code> learns from
+        it. Grey boxes are what the finder already found in this picture: clicking one relabels
+        it instead. Samples are taken once a minute; step back to find the kite.
+        <a class="nav" href="/">Back to labelling</a>
+    </p>
+    <p class="stats">
+        Sample <b>{{ taken[11:] }}</b>{% if minutes_ago > 0 %} ({{ minutes_ago }} min ago){% endif %}
+        {% if back < oldest %}· <a class="nav" href="/add?back={{ back + 1 }}">← a minute earlier</a>{% endif %}
+        {% if back > 0 %}· <a class="nav" href="/add?back={{ back - 1 }}">a minute later →</a>
+        · <a class="nav" href="/add">newest</a>{% endif %}
+    </p>
+    <div class="tools" id="zoom">
+        <span class="stats">Zoom</span>
+        <button data-zoom="1">1×</button><button data-zoom="2">2×</button><button data-zoom="3">3×</button>
+    </div>
+
+    <div class="scroll" id="scroll">
+        <div class="stage" id="stage">
+            <img id="pic" src="/sample/{{ sample }}" alt="sample taken {{ taken }}">
+        </div>
+    </div>
+
+    <div class="panel">
+        <canvas id="close" width="32" height="32" title="close-up of the clicked spot"></canvas>
+        <div>
+            <div class="stats" id="where">Click the kite on the picture.</div>
+            <div class="labels">
+                <label><input type="radio" name="label" value="kite" checked> kite</label>
+                <label><input type="radio" name="label" value="rider"> rider</label>
+                <label><input type="radio" name="label" value="wing"> wing</label>
+                <label><input type="radio" name="label" value="unsure"> unsure</label>
+            </div>
+        </div>
+        <button class="save" id="save" disabled>Save</button>
+        <span class="stats" id="status"></span>
+    </div>
+    <div class="added" id="added"></div>
+
+    <script>
+        var SAMPLE = {{ sample | tojson }}, X0 = {{ x0 }}, Y0 = {{ y0 }};
+        var MARKS = {{ marks | tojson }};
+        var WATER = {{ water_box | tojson }};  // x, y, w, h in the full frame
+        var NAMES = {1: 'kite', 3: 'rider', 4: 'wing', 2: 'unsure'};
+        var pic = document.getElementById('pic'), stage = document.getElementById('stage');
+        var close = document.getElementById('close'), ctx = close.getContext('2d');
+        var save = document.getElementById('save'), statusEl = document.getElementById('status');
+        var scroller = document.getElementById('scroll');
+        var pending = null, pendingBox = null;
+
+        // Where the view is centred, as a fraction of the picture, so a zoom
+        // change or the next visit keeps looking at the same spot.
+        function centre() {
+            return { x: (scroller.scrollLeft + scroller.clientWidth / 2) / scroller.scrollWidth,
+                     y: (scroller.scrollTop + scroller.clientHeight / 2) / scroller.scrollHeight };
+        }
+        function centreOn(c) {
+            scroller.scrollLeft = c.x * scroller.scrollWidth - scroller.clientWidth / 2;
+            scroller.scrollTop = c.y * scroller.scrollHeight - scroller.clientHeight / 2;
+        }
+        function zoomTo(z, keep) {
+            var c = keep || centre();
+            stage.style.width = (pic.naturalWidth * z) + 'px';
+            centreOn(c);
+            document.querySelectorAll('#zoom button').forEach(function (b) {
+                b.classList.toggle('on', +b.dataset.zoom === z);
+            });
+            try { localStorage.setItem('addZoom', z); } catch (e) {}
+        }
+        var saveTimer = null;
+        scroller.addEventListener('scroll', function () {
+            clearTimeout(saveTimer);
+            saveTimer = setTimeout(function () {
+                try { localStorage.setItem('addCentre', JSON.stringify(centre())); } catch (e) {}
+            }, 300);
+        });
+        function box(x, y, w, h, cls) {
+            // Full-frame pixels to a box over the picture, in % so zoom keeps it in place.
+            var d = document.createElement('div'), pad = 3;
+            d.className = 'mark ' + (cls || '');
+            d.style.left = ((x - X0 - pad) / pic.naturalWidth * 100) + '%';
+            d.style.top = ((y - Y0 - pad) / pic.naturalHeight * 100) + '%';
+            d.style.width = ((w + 2 * pad) / pic.naturalWidth * 100) + '%';
+            d.style.height = ((h + 2 * pad) / pic.naturalHeight * 100) + '%';
+            stage.appendChild(d);
+            return d;
+        }
+        function ready() {
+            var z = 2, c = null;
+            try {
+                z = +localStorage.getItem('addZoom') || 2;
+                c = JSON.parse(localStorage.getItem('addCentre') || 'null');
+            } catch (e) {}
+            // First visit: the middle of the water area.
+            if (!c) c = { x: (WATER[0] + WATER[2] / 2 - X0) / pic.naturalWidth,
+                          y: (WATER[1] + WATER[3] / 2 - Y0) / pic.naturalHeight };
+            zoomTo(z, c);
+            MARKS.forEach(function (m) { box(m.x, m.y, m.w, m.h, NAMES[m.label] || ''); });
+        }
+        if (pic.complete && pic.naturalWidth) ready(); else pic.addEventListener('load', ready);
+
+        document.querySelectorAll('#zoom button').forEach(function (b) {
+            b.addEventListener('click', function () { zoomTo(+b.dataset.zoom); });
+        });
+
+        stage.addEventListener('click', function (e) {
+            var r = pic.getBoundingClientRect();
+            var px = Math.floor((e.clientX - r.left) / r.width * pic.naturalWidth);
+            var py = Math.floor((e.clientY - r.top) / r.height * pic.naturalHeight);
+            pending = {x: X0 + px, y: Y0 + py};
+            if (pendingBox) pendingBox.remove();
+            pendingBox = box(pending.x - 2, pending.y - 2, 4, 4, 'pending');
+            ctx.imageSmoothingEnabled = false;
+            ctx.clearRect(0, 0, 32, 32);
+            ctx.drawImage(pic, px - 16, py - 16, 32, 32, 0, 0, 32, 32);
+            ctx.strokeStyle = '#ff3b3b';
+            ctx.strokeRect(13.5, 13.5, 5, 5);
+            document.getElementById('where').textContent = 'At x ' + pending.x + ', y ' + pending.y + ' (full frame)';
+            save.disabled = false;
+            statusEl.textContent = '';
+        });
+
+        save.addEventListener('click', function () {
+            if (!pending) return;
+            var label = document.querySelector('input[name=label]:checked').value;
+            save.disabled = true;
+            fetch('/add', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ sample: SAMPLE, x: pending.x, y: pending.y, label: label }) })
+                .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+                .then(function (res) {
+                    if (pendingBox) { pendingBox.className = 'mark ' + label; pendingBox = null; }
+                    statusEl.textContent = res.relabelled ? 'Relabelled the finder\'s candidate as ' + label + '.'
+                                                          : 'Saved as ' + label + '.';
+                    var img = document.createElement('img');
+                    img.src = '/crop/' + res.id + '.png';
+                    img.alt = label + ' ' + res.id;
+                    img.title = label;
+                    img.className = label;
+                    document.getElementById('added').prepend(img);
+                    pending = null;
+                })
+                .catch(function (e) { save.disabled = false; statusEl.textContent = 'Not saved: ' + e.message; });
+        });
+    </script>
+</body>
+</html>
