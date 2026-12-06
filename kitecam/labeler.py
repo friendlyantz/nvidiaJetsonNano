@@ -30,6 +30,7 @@ import cv2
 import numpy as np
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
+import bora
 import finder
 import notify
 import sun
@@ -808,4 +809,6 @@ if __name__ == "__main__":
     # "Kiters on the water" through ntfy, when config.json has an ntfy topic.
     threading.Thread(target=notify.run_forever, args=(CONFIG_PATH, TRACKS_DB, os.path.join(DATA_DIR, "ntfy.json")),
                      daemon=True).start()
+    # How many kites are out, to Bora's page for the spot, when config.json has a bora token and spot.
+    threading.Thread(target=bora.run_forever, args=(CONFIG_PATH, TRACKS_DB), daemon=True).start()
     app.run("0.0.0.0", port=PORT)
