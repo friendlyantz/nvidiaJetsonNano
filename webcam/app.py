@@ -590,11 +590,28 @@ def from_lan():
     except ValueError:
         return False
 
+# The live page as an app (Add to Home Screen): its manifest, service worker
+# and icons, from static/ but served at the root, where the service worker
+# has to be to look after the whole site. The manifest and service worker are
+# checked on every visit, so a change reaches installed apps at once; the
+# icons may be kept for a day.
+APP_FILES = {
+    "manifest.webmanifest": ("application/manifest+json", "no-cache"),
+    "sw.js": ("text/javascript", "no-cache"),
+    "favicon.ico": ("image/x-icon", "public, max-age=86400"),
+    "favicon.svg": ("image/svg+xml", "public, max-age=86400"),
+    "apple-touch-icon.png": ("image/png", "public, max-age=86400"),
+    "icons/icon-192.png": ("image/png", "public, max-age=86400"),
+    "icons/icon-512.png": ("image/png", "public, max-age=86400"),
+    "icons/icon-maskable-192.png": ("image/png", "public, max-age=86400"),
+    "icons/icon-maskable-512.png": ("image/png", "public, max-age=86400"),
+}
+
 # Visitors from the internet (through the Cloudflare tunnel) can reach only
 # the public page and what it loads. Everything else is home-network only
 # and answers "not found" from outside, including any route added later
 # unless it's listed here. LAN-only pages send outsiders to the live page.
-PUBLIC_PATHS = {"/", "/live", "/latest.jpg", "/kites/recent.js"}
+PUBLIC_PATHS = {"/", "/live", "/latest.jpg", "/kites/recent.js"} | {"/" + name for name in APP_FILES}
 PUBLIC_CLIP = re.compile(r"^/kites/\d{4}-\d{2}-\d{2}/\d{6}_\d+\.gif$")
 SEND_TO_LIVE = {"/stream", "/preview"}
 
@@ -686,6 +703,16 @@ def live():
                                         recent_s=RECENT_EVERY_S, links=page_links()))
     response.headers["Cache-Control"] = "public, max-age=%d" % PAGE_MAX_AGE_S
     return response
+
+def app_file(name):
+    mimetype, cache_control = APP_FILES[name]
+    response = send_from_directory(app.static_folder, name, mimetype=mimetype)
+    response.headers["Cache-Control"] = cache_control
+    return response
+
+for file_name in APP_FILES:
+    app.add_url_rule("/" + file_name, "app_file_" + re.sub(r"\W", "_", file_name), app_file,
+                     defaults={"name": file_name})
 
 # LAN only while kite detection is being tuned: the public view with boxes
 # around detected kites, about once a second.
