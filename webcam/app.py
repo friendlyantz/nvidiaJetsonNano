@@ -55,8 +55,14 @@ PAGE_MAX_AGE_S = 30
 # flip 0 = no rotation; the camera is mounted upright on the balcony.
 CAPTURE_W, CAPTURE_H = 3264, 2464
 flip=0
-GSTREAMER_PIPELINE = ('nvarguscamerasrc sensor-mode=0 ! video/x-raw(memory:NVMM), width=%d, height=%d, format=(string)NV12, framerate=2/1 ! nvvidconv flip-method=%d ! video/x-raw, format=(string)BGRx ! videoconvert ! video/x-raw, format=(string)BGR ! appsink wait-on-eos=false max-buffers=1 drop=True'
-    % (CAPTURE_W, CAPTURE_H, flip))
+# Auto-exposure meters the whole sensor, which is mostly the dark window
+# frame and room around the view, so it overexposes the bay (sky clipped
+# white, and in the morning most of the water too). This shifts its target
+# down, in stops (-2..2). The room is lit by the same daylight, so a fixed
+# offset holds through the day. JetPack 4.4 has no aeregion to meter the bay.
+EXPOSURE_EV = -2
+GSTREAMER_PIPELINE = ('nvarguscamerasrc sensor-mode=0 exposurecompensation=%s ! video/x-raw(memory:NVMM), width=%d, height=%d, format=(string)NV12, framerate=2/1 ! nvvidconv flip-method=%d ! video/x-raw, format=(string)BGRx ! videoconvert ! video/x-raw, format=(string)BGR ! appsink wait-on-eos=false max-buffers=1 drop=True'
+    % (EXPOSURE_EV, CAPTURE_W, CAPTURE_H, flip))
 
 # Public view in full-sensor pixels (1360x365): the bay as seen through the
 # window, from just left of the pier's end, past the chimneys, to where the
