@@ -27,6 +27,7 @@ import numpy as np
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 import finder
+import notify
 import sun
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -594,4 +595,7 @@ if __name__ == "__main__":
     scanner_thread = threading.Thread(target=scan_forever, daemon=True)
     scanner_thread.start()
     threading.Thread(target=poll_wind_forever, daemon=True).start()
+    # "Kiters on the water" through ntfy, when config.json has an ntfy topic.
+    threading.Thread(target=notify.run_forever, args=(CONFIG_PATH, TRACKS_DB, os.path.join(DATA_DIR, "ntfy.json")),
+                     daemon=True).start()
     app.run("0.0.0.0", port=PORT)

@@ -27,7 +27,7 @@ Gotchas:
 | Service | Code | Port | Reachable from | Does |
 |---|---|---|---|---|
 | `onlycams-server` (systemd) | `webcam/app.py` | 5000 | internet via the Cloudflare tunnel (allowlisted paths only, §4), and the LAN | owns the camera; public view (crop, text, PayID bar bottom-right, green boxes on confirmed kites); live detection; kite clips; track log; training samples |
-| `kitecam-labeler` (systemd) | `kitecam/labeler.py` | 5001 | LAN only (not on the tunnel) | candidate finder on the samples; labelling page; Tracks page; wind poller |
+| `kitecam-labeler` (systemd) | `kitecam/labeler.py` | 5001 | LAN only (not on the tunnel) | candidate finder on the samples; labelling page; Tracks page; wind poller; ntfy notifications |
 | `cloudflared` (systemd) | Cloudflare apt package | – | outbound only | tunnels the public hostname to `localhost:5000` |
 | user crontab | – | – | – | stops the camera server at 21:00, starts it at 07:00 |
 
@@ -66,6 +66,7 @@ Only these paths answer through the tunnel (`PUBLIC_PATHS` / `PUBLIC_CLIP` in `a
 - **Clips** (`data/clips/`): a GIF for each kite track (model agreeing) with ≥ 4 hits (≤ 10 frames at one per second, played at 2×, 63 colours plus a reserved green marker), ~100–250 KB, deleted after 24 h. The newest 3 show as "Recent kiters".
 - **Tracks** (`data/tracks.db`): every track seen in 2+ checks with its path (`[t, x, y, w, h, score, p]` per check), the `water.json` version it belongs to, its clip, and `kite_p` (the model's average; NULL from before the model). Tracks under 0.5 are what the model turned down: kept for checking it, left off the Tracks page.
 - **Wind** (`data/wind.db`): the labeller polls a BOM state observations XML over anonymous FTP every 10 min in daylight (BOM's per-station web pages refuse scripts). **Not shown publicly**: under BOM's terms, content without a stated CC BY licence is personal use only ("must not supply it to any other person"), and this feed states none. The public page links to wind sites instead. If BOM permission is ever sought, mention the page's donation buttons.
+- **Notifications** (`kitecam/notify.py`, run by the labeller once a minute): a "Kiters on the water" push through ntfy per kiting session, not per kite. It needs 3 kite tracks (model agreeing, 3+ checks each) within 15 min; a session ends after an hour without kites; then at most one message every 3 h and 3 a day. ntfy.sh's free plan allows 250 messages a day per home IP, and topics are public. The message links to the page and attaches the newest clip by URL (fetched from Cloudflare's cache, not ntfy's attachment allowance); no station wind (BOM terms). State in `data/ntfy.json`. On the Jetson, `python3 kitecam/notify.py` shows what it would do now; `--test <topic>` sends a sample.
 
 ## 7. Configuration
 
@@ -76,7 +77,7 @@ Only these paths answer through the tunnel (`PUBLIC_PATHS` / `PUBLIC_CLIP` in `a
   - `areas`: named polygons that may overlap zones, e.g. the foil area. They're context, not identity.
 
   Both services reload it on change; no restart needed. After moving the camera, redraw it, set `valid_from`, and redo `CROP_H`/`CROP_W` in `app.py`.
-- `/srv/kitecam/config.json` (on the Jetson only, never in git, because it names the spot): `wind` (feed URL, station WMO id, name), `location` (lat/lon for sunrise and sunset), `links` (public footer links: label + URL).
+- `/srv/kitecam/config.json` (on the Jetson only, never in git, because it names the spot): `wind` (feed URL, station WMO id, name), `location` (lat/lon for sunrise and sunset), `links` (public footer links: label + URL), `ntfy` (`topic`, `url` of the public page, optional `server`; without it no notifications).
 
 ## 8. Deploy and test
 
