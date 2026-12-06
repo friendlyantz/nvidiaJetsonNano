@@ -70,10 +70,10 @@ Only these paths answer through the tunnel (`PUBLIC_PATHS` / `PUBLIC_CLIP` in `a
 ## 7. Configuration
 
 - `kitecam/water.json` (in git, pixel coordinates only):
-  - `polygon`: the search area. It follows the curved horizon with 10–25 px of sky (kites fly above the far shore), about 25 px more on the left for kites flying high on very windy days and stays ~10 px clear of rooftops and the beach fence.
+  - `polygon`: the search area. It follows the curved horizon with 10–25 px of sky (kites fly above the far shore), about 25 px more on the left for kites flying high on very windy days and stays ~10 px clear of rooftops and the beach fence. On the right it continues past the chimneys to the window frame, above the chimney tops; that strip is outside the public view, so kites there count for tracks and notifications but get no public box or clip.
   - `valid_from`: time of the last camera move; older frames are ignored.
   - `zones`: left / middle / right by x position, for "how far upwind".
-  - `areas`: named polygons that may overlap zones, e.g. the foil area. They're context, not identity.
+  - `areas`: named polygons that may overlap zones, e.g. the foil area. They're context, not identity. The foil area is out at and behind the sandbar (x 1405–1712), from the sandbar up to the horizon, since a track is the kite, which flies above its rider.
 
   Both services reload it on change; no restart needed. After moving the camera, redraw it, set `valid_from`, and redo `CROP_H`/`CROP_W` in `app.py`.
 - `/srv/kitecam/config.json` (on the Jetson only, never in git, because it names the spot): `wind` (feed URL, station WMO id, name), `location` (lat/lon for sunrise and sunset), `links` (public footer links: label + URL), `ntfy` (`topic`, `url` of the public page, optional `server`; without it no notifications).

@@ -283,7 +283,7 @@ def detectKites():
                 if track["hits"] < 2:
                     continue
                 clip = None
-                if track["hits"] >= CLIP_MIN_HITS and finder.is_kite(track, CLIP_MIN_P):
+                if track["hits"] >= CLIP_MIN_HITS and finder.is_kite(track, CLIP_MIN_P) and path_in_view(track):
                     clip = save_clip(track, list(views))
                 log_track(db, track, clip, detector.water)
         except Exception:
@@ -389,12 +389,27 @@ def percent(p):
     # Never "100%": it's the model's confidence, not a certainty.
     return "%d%%" % min(99, int(round(100 * p)))
 
+def in_view(x, y):
+    """Whether full-sensor (x, y) is in the public view. The search area
+    reaches a little beyond it (above the chimneys on the right): kites there
+    count, but get no public box or clip."""
+    return CROP_W.start <= x < CROP_W.stop and CROP_H.start <= y < CROP_H.stop
+
+def box_in_view(k):
+    return in_view(k["x"] + k["w"] / 2.0, k["y"] + k["h"] / 2.0)
+
+def path_in_view(track):
+    """At least half of a track's sightings are in the public view."""
+    return 2 * sum(in_view(p[1] + p[3] / 2.0, p[2] + p[4] / 2.0) for p in track["path"]) >= len(track["path"])
+
 # Detector results are in full-sensor pixels; the view starts at the crop.
 # Each kite is labelled with the model's confidence ("kite" alone without a
 # model), on the public view and /preview alike.
 def draw_kites(view, kites):
     ox, oy, pad = CROP_W.start, CROP_H.start, 10
     for k in kites:
+        if not box_in_view(k):
+            continue
         x, y = int(k["x"]) - ox, int(k["y"]) - oy
         cv2.rectangle(view, (x - pad, y - pad), (x + k["w"] + pad, y + k["h"] + pad), (0, 255, 0), 2)
         draw_label(view, "kite" if k.get("p") is None else "kite " + percent(k["p"]),
@@ -424,6 +439,8 @@ def draw_live(view, state):
     # Maybes (yellow) with the model's confidence under the box; they stay
     # off the public view.
     for k in state["maybe"]:
+        if not box_in_view(k):
+            continue
         x, y = int(k["x"]) - ox, int(k["y"]) - oy
         cv2.rectangle(view, (x - pad, y - pad), (x + k["w"] + pad, y + k["h"] + pad), (0, 215, 255), 1)
         if k.get("p") is not None:
