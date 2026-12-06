@@ -76,9 +76,10 @@
     <p><a class="button" href="https://ko-fi.com/friendlyantz" target="_blank" rel="noopener">🍺 Buy the janitor a beer</a></p>
     {# Running costs, in AUD. Electricity: 5-10 W at the wall; the counters
        use the middle of that. Hours: ~40 building it, plus ~10 of
-       labelling (labelled_at times in kitecam.db, 7 Dec 2026). Past days:
-       it also ran for a couple of months in 2024–25. #}
-    {% set kit_aud = 350 %}{% set watts_low = 5 %}{% set watts_high = 10 %}{% set aud_per_kwh = 0.30 %}{% set hours = 50 %}{% set beers_per_hour = 1 %}{% set upkeep_min = 15 %}{% set past_days = 60 %}
+       labelling (labelled_at times in kitecam.db, 7 Dec 2026). Upkeep:
+       ~4 hours a day at the moment, the user's figure (7 Dec 2026), counted
+       from 6 Dec. Past days: it also ran for a couple of months in 2024–25. #}
+    {% set kit_aud = 350 %}{% set watts_low = 5 %}{% set watts_high = 10 %}{% set aud_per_kwh = 0.30 %}{% set hours = 50 %}{% set beers_per_hour = 1 %}{% set upkeep_min = 240 %}{% set past_days = 60 %}
     <details id="costs">
         <summary>What it costs to run</summary>
         <table>
