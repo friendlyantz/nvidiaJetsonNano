@@ -12,7 +12,7 @@ The laptop's git repo is the source of truth. The Jetson has a checkout of the s
 
 | Path | What |
 |---|---|
-| `webcam/app.py` | camera server: public view, live detection, clips, track log, training samples, public page |
+| `webcam/app.py` | camera server: public view, live detection, clips, track log, training samples, all-day video, public page |
 | `webcam/templates/` | `live.html` (the public page), `preview.html` (LAN-only detection view) |
 | `webcam/static/` | app manifest, service worker and icons |
 | `kitecam/finder.py` | candidate finder, live detector, kite model, zones |
@@ -31,7 +31,7 @@ The laptop's git repo is the source of truth. The Jetson has a checkout of the s
 |---|---|
 | Board | Jetson Nano B01 (4 GB). JetPack 4.4.1 = L4T R32.4.4: CUDA 10.2, cuDNN 8.0, TensorRT 7.1.3. Ubuntu 18.04.6, Python 3.6.9, Flask 2.0.3, OpenCV 4.1.1 (NVIDIA build with GStreamer), Pillow 5.1. |
 | Camera | IMX219 (Pi Camera v2 type) with a ~160° fisheye lens on CAM0; CAM1 is free. Full sensor 3264×2464 through GStreamer `nvarguscamerasrc` at ~2 fps, exposure −2 EV (`EXPOSURE_EV`) so the bay isn't overexposed by metering the room. Indoors, lens close to the glass. |
-| Storage | 200 GB SD card; samples use ~150 MB a day. |
+| Storage | 200 GB SD card; samples use ~150 MB a day, the all-day video ~12 GB a day (a week kept). |
 | Power | 5–10 W at the wall. The micro-USB supply holds 4.94 V under full load. |
 | Access | SSH, key only, as the app user (passwordless sudo). The login shell is zsh: keep one-liners POSIX or pipe scripts to `bash -s`. git 2.17, no GitHub SSH key (pulls over HTTPS). |
 
@@ -44,7 +44,7 @@ Gotchas:
 
 | Service | Code | Port | Reachable from | Does |
 |---|---|---|---|---|
-| `onlycams-server` | `webcam/app.py` | 5000 | the internet through the Cloudflare tunnel (allowlisted paths only), and the LAN | owns the camera; public view, live detection, clips, track log, training samples |
+| `onlycams-server` | `webcam/app.py` | 5000 | the internet through the Cloudflare tunnel (allowlisted paths only), and the LAN | owns the camera; public view, live detection, clips, track log, training samples, all-day video |
 | `kitecam-labeler` | `kitecam/labeler.py` | 5001 | LAN only | candidate finder on the samples, labelling page, Tracks page, wind poller, ntfy, Bora |
 | `cloudflared` | Cloudflare apt package | – | outbound only | tunnels the public hostname to `localhost:5000` |
 
@@ -94,6 +94,7 @@ Only these paths answer through the tunnel (`PUBLIC_PATHS` / `PUBLIC_CLIP` in `a
 Data lives under `/srv/kitecam/` on the Jetson.
 
 - **Samples** (`samples/YYYY-MM-DD/`): once a minute in daylight, a band around the water area (`HHMMSS_band_X_Y.jpg`, ~160 KB), plus one full frame an hour for redrawing the area. `finder.load_frame()` puts a band back on a full-size black frame, so coordinates stay full-frame.
+- **All-day video** (`video/YYYY-MM-DD/`): every camera frame (~2 fps) in daylight, raw (no text, boxes or blur), of the same band rounded up to 16 px blocks. It's for replaying whole days through the detector and for training. Hardware H.265 at constant quality `VIDEO_QP` 15, one bare `.h265` file an hour (`HHMMSS_band_X_Y.h265`) plus a `.txt` with each frame's Unix time. That's ~1.7 Mbit/s, ~12 GB a day. The oldest days are deleted to stay under 80 GB and keep 30 GB free (`VIDEO_KEEP_GB`, `VIDEO_MIN_FREE_GB`). `mise run video YYYY-MM-DD [HH]` copies a day or an hour to `~/kitecam-data/video/`; `mise run sync` leaves video alone. QP 15 was picked on 7 Dec's 1,222 labelled kites: it changed the model's P about as much as JPEG q90 does, and QP 24 lost 4× as many kites. The colour conversion runs on the CPU, because the Jetson's `nvvidconv` makes full-range YUV that decoders read as limited range, clipping the bright sky and skyline.
 - **Candidate finder** (`finder.py`): Lab colour or darkness standing out from a 21 px local median, inside the water area. It leaves out what stood out in the previous sample before joining pixels into blobs (so a kite touching the far shore, the breakwater, masts or palm fronds stays a blob of its own), needs ≥ 4 px, and marks recurring spots busy. The labeller runs it on each new sample and keeps 64×64 crops (now and a minute earlier) in `data/candidates/`, with labels in `data/kitecam.db`. It also adds up to 10 candidates per sample from the "changed" finder (below) that the model gives ≥ 0.3, marked "live" on their tiles.
 - **Labels**: 0 not kite, 1 kite, 2 unsure (left out of training), 3 rider (a person on the water, usually the dark dot near a kite), 4 wing (a handheld wing or sail: wing foilers, windsurfers; a kite foiler's kite is a kite). Labels can be merged at training time but never split, so label finely. New kite days are worth far more than more boats.
 - **Live detection** (`finder.LiveDetector`, run in `app.py`): about once a second, after the camera's exposure has settled, while the sun is above −2° (`sun.DAYLIGHT_ELEVATION`). A candidate needs score ≥ 1, area ≥ 3 px and a long side of 2–15 px (`finder.LIVE_MIN_*`, `LIVE_MAX_LONG`; longer blobs are shimmer along the far shore), up to 30 px left of x 1410, where the water is nearer and kites look bigger (`LIVE_NEAR`). What stood out 15 s earlier is left out before pixels are joined into blobs (`LIVE_SPLIT`), and a kite must be seen in 2 checks in a row. A sighting joins the track whose predicted spot (last position moved on at its recent speed, at most 15 px/s) is nearest, within 40 px plus 5 px for each second the track has been missing; a track ends after 8 s unseen (`finder.TRACK_*`), so a kite behind a palm for a few seconds keeps its track. Boxes show only while a track was seen in the last 2 checks. The model then scores each candidate's crop, and a track counts as a kite while its crops average P(kite) ≥ 0.5 (`finder.KITE_P`). Without a model file the rule alone decides.
@@ -176,9 +177,10 @@ After moving the camera: redraw the area, set `valid_from`, and redo `CROP_H`/`C
 1. Keep labelling on different days, light and wind, including wings.
 2. After each windy day: label its kites, `mise run sync`, `mise run check <that day>` to see how the model does on a day it hasn't seen, then `mise run retrain`. Check the turned-down tracks (`kite_p` < 0.5) for real kites.
 3. A longer lens is the biggest possible recall gain. The mount is M12; a 4 mm, 8 MP lens with a 650 nm IR-cut filter (such as the WGWK-6330-A1) would make kites about 2.5× bigger. A second camera on CAM1 is the alternative. After a lens swap, redo everything in pixels (water area, zones, areas, crop, detector sizes) and relabel a few hundred kites; the old model helps sort them.
-4. Spot conditions: 10-minute measurements (kites per zone, share in areas, sideways speed, jumps) feed rules that show a status with its evidence, plus "what's it like now" buttons on `/preview`. Tune against the feedback and station wind, then make it public (without BOM data unless permitted). Check jumps on a recording first (maybe 2 Hz tracking). What the spot's regulars know:
+4. Use the idle GPU: run the kite model over the whole water strip on every check, not only on the finder's crops. Run as one convolution it's ~3 GFLOP a pass, tens of ms on the GPU; TensorRT 7.1.3 and `trtexec` are installed, pycuda isn't. It needs retraining with open water as not-kite, bigger shifts, the earlier frame as input (for masts and palms), and rounds of adding what it fires on. Test it on the all-day video against the live finder first.
+5. Spot conditions: 10-minute measurements (kites per zone, share in areas, sideways speed, jumps) feed rules that show a status with its evidence, plus "what's it like now" buttons on `/preview`. Tune against the feedback and station wind, then make it public (without BOM data unless permitted). Check jumps on a recording first (maybe 2 Hz tracking). What the spot's regulars know:
    - kites slow and staying on the right (shore zone) = launching or waiting for wind;
    - riding the middle or reaching the pier = freeriding;
    - big jumps = strong wind (but non-jumpers freeride in strong wind too);
    - foilers and learners use west beach and get going in lighter wind.
-5. Optional: BOM permission to show wind publicly; Ubuntu Pro; the Jetson pushing to Cloudflare R2 so nothing inbound reaches it.
+6. Optional: BOM permission to show wind publicly; Ubuntu Pro; the Jetson pushing to Cloudflare R2 so nothing inbound reaches it.

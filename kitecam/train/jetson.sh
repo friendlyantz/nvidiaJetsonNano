@@ -59,8 +59,19 @@ deploy)
 rollback)
     ssh_jetson "cd $MODELS && cp kite.prev.onnx kite.onnx.new && mv kite.onnx.new kite.onnx && echo 'back to the previous model'"
     ;;
+video)
+    # A day of the all-day video (webcam/app.py VIDEO_DIR), or the files
+    # starting in one hour: video YYYY-MM-DD [HH]. A whole day is ~12 GB.
+    day="${2:-}" hour="${3:-}"
+    [[ "$day" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && "$hour" =~ ^([0-9]{2})?$ ]] \
+        || { echo "usage: $0 video YYYY-MM-DD [HH]" >&2; exit 2; }
+    mkdir -p "$DATA/video/$day"
+    rsync -a -e "$RSYNC_SSH" --include="${hour}*" --exclude='*' \
+        "$KITECAM_HOST:/srv/kitecam/video/$day/" "$DATA/video/$day/"
+    ls -lh "$DATA/video/$day"
+    ;;
 *)
-    echo "usage: $0 sync | deploy [model.onnx] | rollback" >&2
+    echo "usage: $0 sync | deploy [model.onnx] | rollback | video YYYY-MM-DD [HH]" >&2
     exit 2
     ;;
 esac

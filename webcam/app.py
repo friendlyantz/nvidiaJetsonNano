@@ -6,6 +6,7 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import time
 import datetime
 import signal
@@ -85,6 +86,31 @@ SAMPLES_DIR = os.environ.get("KITECAM_SAMPLES_DIR", "/srv/kitecam/samples")
 SAMPLE_INTERVAL_S = 60
 SAMPLE_FULL_EVERY_S = 3600
 last_full_sample = 0.0
+
+# All-day video of the same band (rounded up to whole 16 px blocks), raw: no
+# text, boxes or blur. It's for replaying whole days through the detector and
+# for training. Daylight only, like the samples; it stays on the Jetson
+# (`mise run video DAY` copies a day to the laptop; `mise run sync` doesn't).
+# Hardware H.265 at a constant quality (VIDEO_QP: lower is sharper and
+# bigger). On 7 Dec's 1,222 labelled kites, QP 15 changed the model's P about
+# as much as JPEG q90 does (QP 24 lost 4x as many kites); ~1.7 Mbit/s, ~12 GB a
+# day. One file an hour, VIDEO_DIR/YYYY-MM-DD/HHMMSS_band_X_Y.h265, with a
+# .txt beside it holding each frame's Unix time (the camera's ~2 fps varies).
+# Bare H.265 rather than a container, so whatever was written before a crash
+# still plays. The oldest days go first to stay under VIDEO_KEEP_GB and above
+# VIDEO_MIN_FREE_GB free.
+# The colour conversion is on the CPU (videoconvert, ~20 ms a frame):
+# nvvidconv's own BGRx to I420 is full range, which decoders read as limited
+# range, stretching the contrast and clipping the bright sky and skyline.
+VIDEO_DIR = os.environ.get("KITECAM_VIDEO_DIR", "/srv/kitecam/video")
+VIDEO_QP = 15
+VIDEO_KEEP_GB = 80
+VIDEO_MIN_FREE_GB = 30
+VIDEO_RETRY_S = 600
+VIDEO_PIPELINE = ("appsrc ! video/x-raw, format=BGR ! videoconvert ! video/x-raw, format=I420 ! "
+                  "nvvidconv ! video/x-raw(memory:NVMM), format=I420 ! "
+                  "nvv4l2h265enc ratecontrol-enable=0 quant-i-frames=%d quant-p-frames=%d preset-level=4 "
+                  "iframeinterval=60 insert-sps-pps=1 ! h265parse ! filesink location=%s")
 
 # Live kite detection on the raw frame, about once a second. Confirmed kites
 # get a box in the public view (PUBLIC_KITE_BOXES); the LAN-only /preview
@@ -223,6 +249,9 @@ def runCamera():
         # Releasing matters: a process that dies holding the camera leaves
         # nvargus-daemon stuck ("Failed to create CameraProvider").
         video_capture.release()
+        # After the camera: if ending the video ever hung, the camera would
+        # already be free.
+        recorder.stop()
         latest_frames = None   # the detector waits for new frames...
         camera_started = None  # ...and for auto-exposure to settle again
         print("camera released", flush=True)
@@ -241,6 +270,11 @@ def cameraLoop(video_capture):
         frames += 1
         if camera_started is None:
             camera_started = time.time()
+
+        if sun.is_daylight(CONFIG_PATH):
+            recorder.write(raw, time.time())
+        else:
+            recorder.stop()
 
         if time.time() - last_sample >= SAMPLE_INTERVAL_S:
             # No training frames after dark: there's nothing to see.
@@ -557,6 +591,91 @@ def save_sample(raw):
     if image is raw:
         last_full_sample = time.time()
     cv2.imwrite(os.path.join(day_dir, name), image, [cv2.IMWRITE_JPEG_QUALITY, 90])
+
+class Recorder:
+    """The all-day video (VIDEO_DIR). Used by the camera thread only. If
+    anything fails, recording stops for VIDEO_RETRY_S; the camera never does."""
+
+    def __init__(self):
+        self.writer = None
+        self.times = None
+        self.hour = None
+        self.box = None
+        self.failed = 0.0
+
+    def write(self, raw, now):
+        hour = time.strftime("%Y-%m-%d %H", time.localtime(now))
+        if self.writer is not None and hour != self.hour:
+            self.stop()  # a new file each hour
+        if self.writer is None:
+            if now - self.failed < VIDEO_RETRY_S:
+                return
+            self.start(raw, now, hour)
+            if self.writer is None:
+                return
+        x0, y0, x1, y1 = self.box
+        try:
+            self.writer.write(np.ascontiguousarray(raw[y0:y1, x0:x1]))
+            self.times.write("%.2f\n" % now)
+        except Exception:
+            traceback.print_exc()
+            self.stop()
+            self.failed = now
+
+    def start(self, raw, now, hour):
+        try:
+            with open(WATER_PATH) as f:
+                x0, y0, x1, y1 = finder.band(json.load(f)["polygon"])
+            # The encoder wants even sizes, and whole 16 px blocks suit it best.
+            fh, fw = raw.shape[:2]
+            x1 = x0 + (min(fw, x0 + -(-(x1 - x0) // 16) * 16) - x0) // 2 * 2
+            y1 = y0 + (min(fh, y0 + -(-(y1 - y0) // 16) * 16) - y0) // 2 * 2
+            prune_video()
+            local = time.localtime(now)
+            day_dir = os.path.join(VIDEO_DIR, time.strftime("%Y-%m-%d", local))
+            os.makedirs(day_dir, exist_ok=True)
+            base = os.path.join(day_dir, time.strftime("%H%M%S", local) + "_band_%d_%d" % (x0, y0))
+            writer = cv2.VideoWriter(VIDEO_PIPELINE % (VIDEO_QP, VIDEO_QP, base + ".h265"),
+                                     cv2.CAP_GSTREAMER, 0, 2.0, (x1 - x0, y1 - y0), True)
+            if not writer.isOpened():
+                raise RuntimeError("the video writer didn't open")
+            times = open(base + ".txt", "a", buffering=1)  # a line per frame
+        except Exception:
+            traceback.print_exc()
+            self.failed = now
+            return
+        self.writer, self.times, self.box, self.hour = writer, times, (x0, y0, x1, y1), hour
+        print("recording %s.h265" % base, flush=True)
+
+    def stop(self):
+        if self.writer is not None:
+            try:
+                self.writer.release()  # end of stream: the encoder writes out its last frames
+            except Exception:
+                traceback.print_exc()
+            self.writer = None
+        if self.times is not None:
+            self.times.close()
+            self.times = None
+
+recorder = Recorder()
+
+def prune_video():
+    """Delete the oldest days of video (never today's) while there's more than
+    VIDEO_KEEP_GB of it or less than VIDEO_MIN_FREE_GB free on the card."""
+    os.makedirs(VIDEO_DIR, exist_ok=True)
+    today = time.strftime("%Y-%m-%d")
+    days = sorted(d for d in os.listdir(VIDEO_DIR) if re.match(r"^\d{4}-\d{2}-\d{2}$", d) and d < today)
+    total = sum(e.stat().st_size for d in os.listdir(VIDEO_DIR) if os.path.isdir(os.path.join(VIDEO_DIR, d))
+                for e in os.scandir(os.path.join(VIDEO_DIR, d)) if e.is_file())
+    for d in days:
+        st = os.statvfs(VIDEO_DIR)
+        if total <= VIDEO_KEEP_GB * 1e9 and st.f_bavail * st.f_frsize >= VIDEO_MIN_FREE_GB * 1e9:
+            break
+        path = os.path.join(VIDEO_DIR, d)
+        total -= sum(e.stat().st_size for e in os.scandir(path) if e.is_file())
+        shutil.rmtree(path, ignore_errors=True)
+        print("video: deleted %s" % d, flush=True)
 
 def watermark(frame):
     fnt=cv2.FONT_HERSHEY_DUPLEX
