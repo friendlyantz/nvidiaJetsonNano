@@ -30,6 +30,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import finder  # noqa: E402
+import notify  # noqa: E402
 
 WATER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "water.json")
 # Where the recorded public view starts in the full frame (webcam/app.py's
@@ -37,6 +38,7 @@ WATER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "water.js
 VIEW_X, VIEW_Y = 520, 960
 CHECK_S = 0.95                    # the live loop checks about once a second
 CLIP_MIN_HITS, CLIP_MIN_P = 4, 0.7  # as in webcam/app.py
+GAP_S = 2.5                       # a track unseen this long, then seen again: a gap it bridged
 
 # The first is the comparison for the others. kite_p is the bar for a box
 # (finder.KITE_P); clips keep their own.
@@ -44,9 +46,7 @@ LIVE = dict(min_score=finder.LIVE_MIN_SCORE, min_area=finder.LIVE_MIN_AREA,
             min_long=finder.LIVE_MIN_LONG, max_long=finder.LIVE_MAX_LONG)
 SETTINGS = [
     ("live", LIVE),
-    ("standout finder", dict(LIVE, method="standout")),
-    ("live, P 0.7", dict(LIVE, kite_p=0.7)),
-    ("live, P 0.9", dict(LIVE, kite_p=0.9)),
+    ("before 7 Dec 18:00", dict(LIVE, keep_s=2.5, grow_px_s=0, max_speed=0, split=False, near=None)),
 ]
 
 
@@ -180,10 +180,18 @@ def main():
         for label, setting in SETTINGS:
             r = replay.run(folder, args.model, setting)
             kites = [t for t in r["tracks"] if t["kite"]]
-            print("  %-20s kite boxed %3.0f%% of %d checks, kite tracks %2d, clips %2d, turned down %2d,"
-                  " crops/check %.1f" % (label, 100.0 * r["boxed"] / max(r["checks"], 1), r["checks"], len(kites),
-                                         sum(t["clip"] for t in r["tracks"]), len(r["tracks"]) - len(kites),
-                                         r["scored"] / max(r["checks"], 1)))
+            # Kites out at once, counted as ntfy and Bora count them.
+            counted = [(t["first"], t["last"]) for t in r["tracks"]
+                       if t["hits"] >= notify.MIN_HITS and (t["p"] or 0) >= max(notify.MIN_P, finder.KITE_P)
+                       and finder.moved(t["path"]) >= finder.MIN_MOVE_PX]
+            lengths = sorted(t["hits"] for t in kites) or [0]
+            gaps = sum(1 for t in kites for a, b in zip(t["path"], t["path"][1:]) if b[0] - a[0] > GAP_S)
+            print("  %-20s kite boxed %3.0f%% of %d checks, kite tracks %2d (median %d checks, %d gaps bridged),"
+                  " at once %d, clips %2d, turned down %2d, crops/check %.1f"
+                  % (label, 100.0 * r["boxed"] / max(r["checks"], 1), r["checks"], len(kites),
+                     lengths[len(lengths) // 2], gaps, notify.peak(counted),
+                     sum(t["clip"] for t in r["tracks"]), len(r["tracks"]) - len(kites),
+                     r["scored"] / max(r["checks"], 1)))
             if base is None:
                 base = kites
                 continue

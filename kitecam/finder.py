@@ -125,17 +125,24 @@ def find(frame, prev, water):
     Call it on consecutive frames with the same Water, which keeps the
     history for busy.
     """
-    found = candidates(standout(water.region(frame)), was_there(standout(water.region(prev))), water)
+    found = candidates(standout(water.region(frame)), was_there(standout(water.region(prev))), water, split=True)
     water.mark_busy(found)
     return found
 
 
-def candidates(now, before, water, max_side=MAX_SIDE):
+def candidates(now, before, water, max_side=MAX_SIDE, split=False, near=None):
     """Blobs that stand out in now (a standout map of water.region) where
     nothing stood out before (a was_there mask from an earlier frame), so
     buoys, moored boats and bits of shore drop out. Best first. Blobs longer
-    than max_side pixels are left out before the best are picked."""
-    hits = ((now >= 1) & water.inside).astype(np.uint8)
+    than max_side pixels are left out before the best are picked.
+    split: leave out what stood out before first, so a kite touching the far
+    shore, the breakwater or a row of masts isn't joined to it into one big
+    blob. near: (x, longest) - left of full-frame x, where the water is
+    nearer and kites look bigger, blobs may be up to longest pixels long."""
+    hits = (now >= 1) & water.inside
+    if split:
+        hits &= ~before
+    hits = hits.astype(np.uint8)
     # Join the parts of one kite (e.g. yellow and black panels) into one blob.
     hits = cv2.morphologyEx(hits, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
 
@@ -143,7 +150,8 @@ def candidates(now, before, water, max_side=MAX_SIDE):
     found = []
     for i in range(1, n):
         x, y, w, h, area = (int(v) for v in stats[i])
-        if not (MIN_AREA <= area <= MAX_AREA and MIN_SIDE <= min(w, h) and max(w, h) <= max_side):
+        longest = near[1] if near and x + w / 2.0 + water.x0 < near[0] else max_side
+        if not (MIN_AREA <= area <= MAX_AREA and MIN_SIDE <= min(w, h) and max(w, h) <= longest):
             continue
         blob = labels[y:y + h, x:x + w] == i
         if before[y:y + h, x:x + w][blob].mean() > 0.5:
@@ -220,6 +228,20 @@ LIVE_MIN_SCORE, LIVE_MIN_AREA, LIVE_MIN_LONG = 1.0, 3, 2
 # No kite seen so far is longer than about 10 px; longer blobs are shimmer
 # along the far shore, which the model mistakes for kites.
 LIVE_MAX_LONG = 15
+# Left of x 1410 (the pier and middle zones) the water is nearer and kites
+# look bigger (16-32 px long for 16% of the pier kites labelled by 7 Dec),
+# so blobs there may be up to 30 px long.
+LIVE_NEAR = (1410, 30)
+# Leave out what stood out before, then join pixels into blobs (candidates'
+# split). Without it, 42% of the left-side kites added by hand on /add had
+# merged with the far shore, the breakwater, masts or palm fronds into one
+# blob too big to be a kite. Together with LIVE_NEAR, on 7 Dec's 585 samples
+# the live rule found 76% of the labelled pier kites instead of 31%, middle
+# 57% instead of 33%, shore 59% instead of 51%; boxes on things labelled not
+# kite rose from 36 to 47. The boat recording was boxed 7% of the time
+# instead of 2% (no clips), until the model learns the new candidates (the
+# labelling page gets them too). ~1.5-2x the crops per check.
+LIVE_SPLIT = True
 # How the live detector finds candidates: "changed" (above) or "standout"
 # (the first finder, also used for the labelling page's own candidates).
 # Back to "standout" after 25 minutes of "changed" live (2026-12-06 18:05-
@@ -232,6 +254,34 @@ LIVE_METHOD = "standout"
 # With "changed", a detail map is kept every this many seconds (half
 # precision, ~3 MB each), so "before" is compare_s to compare_s + this old.
 HISTORY_EVERY_S = 3
+
+# Following a kite from check to check. A sighting joins the track whose
+# predicted spot is nearest: where it was last seen, moved on at its recent
+# speed (over the last TRACK_SPEED_S, at most TRACK_MAX_SPEED px/s so one
+# stray sighting can't throw it far). It must be within match_px of that
+# spot, plus TRACK_GROW_PX_S for each second the track has been missing,
+# since a kite behind a palm or lost in glare can turn meanwhile. A track
+# ends once it has been missing TRACK_KEEP_S. After a gap, a sighting the
+# model calls a kite only joins a kite track, and the same for not-kites, so
+# a lost kite's track doesn't carry on along its rider.
+# Before (to 2026-12-07) a sighting had to be within 40 px of where a track
+# was last seen, and a track ended after 3 missed checks (~4 s). That day
+# 61% of kite tracks were followed within 20 s and 250 px by another, mostly
+# the same kite found again (typical gap 9 s, 80 px away). A typical kite
+# track was 3 checks long, so few overlapped, and "kites at once" (ntfy,
+# Bora) stayed at 2-4 all day while 100-300 kite tracks were logged every
+# half hour. Replays (kitecam/train/replay.py): on 4 Dec 16 kite tracks instead
+# of 24, kites boxed 50% of the time instead of 46%; 7 Dec about the same
+# (37 tracks, 53%); boats 2% as before. Looser settings (10 s, 8 px/s,
+# 40 px/s) boxed a little more but hopped 100-225 px to other kites.
+# The tracker isn't the main limit on "kites at once": the finder sees no
+# kite at all in about half the checks, and rarely more than 2 at a time.
+TRACK_KEEP_S = 8
+TRACK_GROW_PX_S = 5
+TRACK_SPEED_S = 4
+TRACK_MAX_SPEED = 15
+# Unseen longer than this, a track counts as having had a gap.
+TRACK_GAP_S = 2.5
 
 
 class LiveDetector:
@@ -300,10 +350,13 @@ class LiveDetector:
 
     def __init__(self, water_path, min_score=LIVE_MIN_SCORE, compare_s=15, min_area=LIVE_MIN_AREA,
                  min_long=LIVE_MIN_LONG, max_long=LIVE_MAX_LONG, match_px=40, model_path=None,
-                 method=LIVE_METHOD):
+                 method=LIVE_METHOD, keep_s=TRACK_KEEP_S, grow_px_s=TRACK_GROW_PX_S, max_speed=TRACK_MAX_SPEED,
+                 split=LIVE_SPLIT, near=LIVE_NEAR):
         self.water_path = water_path
         self.method = method
         self.min_score, self.compare_s, self.match_px = min_score, compare_s, match_px
+        self.keep_s, self.grow_px_s, self.max_speed = keep_s, grow_px_s, max_speed
+        self.split, self.near = split, near
         self.min_area, self.min_long, self.max_long = min_area, min_long, max_long
         self.water, self.water_mtime = None, None
         self.model_path, self.model, self.model_mtime = model_path, None, None
@@ -351,7 +404,7 @@ class LiveDetector:
         if self.method == "changed":
             found = changed_candidates(current, before.astype(np.float32), self.water, self.max_long)
         else:
-            found = candidates(current, before, self.water, self.max_long)
+            found = candidates(current, before, self.water, self.max_long, self.split, self.near)
         strong = [c for c in found if c["score"] >= self.min_score and c["area"] >= self.min_area
                   and max(c["w"], c["h"]) >= self.min_long]
         if self.model is not None and strong:
@@ -362,27 +415,70 @@ class LiveDetector:
         self._track(strong, now)
         return True
 
+    def _expect(self, t, now):
+        """Where track t should be now, and how far from there a sighting may be."""
+        dt = now - t["last"]
+        vx, vy = t["v"]
+        missing = max(0.0, dt - TRACK_GAP_S / 2)
+        return t["cx"] + vx * dt, t["cy"] + vy * dt, self.match_px + self.grow_px_s * missing
+
+    def _speed(self, path):
+        """Pixels per second across and down, over the last TRACK_SPEED_S."""
+        recent = [p for p in path if p[0] >= path[-1][0] - TRACK_SPEED_S]
+        a, b = recent[0], recent[-1]
+        dt = b[0] - a[0]
+        if dt < 1.0 or not self.max_speed:
+            return 0.0, 0.0
+        cap = self.max_speed
+
+        def v(d):
+            return max(-cap, min(cap, d / dt))
+        return v(b[1] + b[3] / 2.0 - a[1] - a[3] / 2.0), v(b[2] + b[4] / 2.0 - a[2] - a[4] / 2.0)
+
+    @staticmethod
+    def _same_kind(t, c):
+        """Across a gap, kite only joins kite and not-kite only not-kite."""
+        tp = track_p(t)
+        if tp is None or "p" not in c:
+            return True
+        return (tp >= KITE_P) == (c["p"] >= KITE_P)
+
     def _track(self, found, now):
+        pairs = []
+        for i, t in enumerate(self.tracks):
+            ex, ey, reach = self._expect(t, now)
+            gap = now - t["last"] > TRACK_GAP_S
+            for j, c in enumerate(found):
+                dx, dy = c["x"] + c["w"] / 2.0 - ex, c["y"] + c["h"] / 2.0 - ey
+                if abs(dx) <= reach and abs(dy) <= reach and (not gap or self._same_kind(t, c)):
+                    pairs.append((dx * dx + dy * dy, i, j))
+        # Nearest pairs first, each track and each sighting used once.
+        track_of = {}
+        used = set()
+        for _, i, j in sorted(pairs):
+            if i not in used and j not in track_of:
+                track_of[j] = i
+                used.add(i)
         for t in self.tracks:
             t["seen"] = False
-        for c in found:
-            cx, cy = c["x"] + c["w"] / 2.0, c["y"] + c["h"] / 2.0
-            near = [t for t in self.tracks if not t["seen"]
-                    and abs(t["cx"] - cx) <= self.match_px and abs(t["cy"] - cy) <= self.match_px]
-            if near:
-                t = min(near, key=lambda t: (t["cx"] - cx) ** 2 + (t["cy"] - cy) ** 2)
+        old = list(self.tracks)
+        for j, c in enumerate(found):
+            if j in track_of:
+                t = old[track_of[j]]
             else:
                 t = {"hits": 0, "first": now, "path": []}
                 self.tracks.append(t)
+            cx, cy = c["x"] + c["w"] / 2.0, c["y"] + c["h"] / 2.0
             t.update(c, cx=cx, cy=cy, hits=t["hits"] + 1, misses=0, seen=True, last=now)
             t["path"].append((now, c["x"], c["y"], c["w"], c["h"], c["score"])
                              + ((c["p"],) if "p" in c else ()))
+            t["v"] = self._speed(t["path"])
         for t in self.tracks:
             if not t["seen"]:
                 t["misses"] += 1
         kept = []
         for t in self.tracks:
-            (kept if t["misses"] <= 2 else self.ended).append(t)
+            (kept if now - t["last"] <= self.keep_s else self.ended).append(t)
         self.tracks = kept
 
     def kites(self):

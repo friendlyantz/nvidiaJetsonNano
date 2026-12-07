@@ -367,10 +367,12 @@ def save_clip(track, views):
     frames = frames[-CLIP_MAX_FRAMES:]
     if len(frames) < 3:
         return None
-    # One fixed window around the whole path, so the kite moves across it.
+    # One fixed window around the path while these frames were taken, so
+    # the kite moves across it. A long track can range wider than a window.
     ox, oy = CROP_W.start, CROP_H.start
-    xs = [p[1] - ox for p in path] + [p[1] + p[3] - ox for p in path]
-    ys = [p[2] - oy for p in path] + [p[2] + p[4] - oy for p in path]
+    shown = [p for p in path if frames[0][0] - 1.5 <= p[0] <= frames[-1][0] + 1.5] or path
+    xs = [p[1] - ox for p in shown] + [p[1] + p[3] - ox for p in shown]
+    ys = [p[2] - oy for p in shown] + [p[2] + p[4] - oy for p in shown]
     view_h, view_w = frames[0][1].shape[:2]
     w = min(max(max(xs) - min(xs) + 80, 200), 400, view_w)
     h = min(max(max(ys) - min(ys) + 60, 120), 200, view_h)
