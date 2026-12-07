@@ -409,6 +409,10 @@ def index():
         frames = conn.execute("SELECT COUNT(*), MAX(taken) FROM frames").fetchone()
     more = review and len(todo) == PAGE_SIZE
     todo = [dict(c, cx=c["x"] + c["w"] // 2, cy=c["y"] + c["h"] // 2) for c in todo]
+    # A 10% and a 90% are equally unsure, so a page mixes the two. Shown with
+    # the model's likely kites first, the real kites to tap sit together.
+    if not review:
+        todo.sort(key=lambda c: (c["kite_p"] is None, -(c["kite_p"] or 0)))
     for c in todo:
         c["ax"], c["ay"] = around_origin(c["cx"], c["cy"])
     return render_template("label.html", todo=todo, days=days, frames=frames,

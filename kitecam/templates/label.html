@@ -41,6 +41,9 @@
         button.day { font-size: 0.85em; padding: 0.35em 0.7em; border-radius: 6px; cursor: pointer;
                      background: var(--panel); color: var(--text); border: 1px solid #444; }
         .days { margin-top: 18px; }
+        .group { grid-column: 1 / -1; color: var(--muted); font-size: 0.9em; margin: 6px 0 -2px;
+                 padding-top: 8px; border-top: 1px solid #333; }
+        .group:first-child { border-top: 0; padding-top: 0; }
         a.nav { color: var(--text); }
         /* "where": the spot wider, to tap a kite that sits off-centre. */
         .fix { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 10; overflow: auto;
@@ -98,8 +101,8 @@
         The small inset is the same spot a minute earlier. "where" shows the spot wider: if a
         kite sits off-centre in its crop, tap the kite there to save a crop centred on it, and this
         tile turns unsure so the off-centre one stays out of training.
-        The ones the model is least sure about come first; the corner number is its guess that
-        it's a kite.
+        Each page holds the ones the model is least sure about, its likely kites first; the
+        corner number is its guess that it's a kite.
         <a class="nav" href="/?review=1">Review ones marked not kite</a> ·
         <a class="nav" href="/add">Add a kite the finder missed</a> ·
         <a class="nav" href="/area.jpg" target="_blank" rel="noopener">Show search area</a> ·
@@ -110,6 +113,14 @@
     {% if todo %}
     <div class="grid">
         {% for c in todo %}
+        {% if not review and c['kite_p'] is not none %}
+        {% set prev_p = loop.previtem['kite_p'] if not loop.first else none %}
+        {% if c['kite_p'] >= 0.5 and loop.first %}
+        <p class="group">The model thinks these are kites: tap each real one.</p>
+        {% elif c['kite_p'] < 0.5 and (loop.first or prev_p is none or prev_p >= 0.5) %}
+        <p class="group">The model thinks these aren't kites: tap any that are.</p>
+        {% endif %}
+        {% endif %}
         <div class="tile" data-id="{{ c['id'] }}" data-cx="{{ c['cx'] }}" data-cy="{{ c['cy'] }}"
              data-ax="{{ c['ax'] }}" data-ay="{{ c['ay'] }}"
              data-x="{{ c['x'] }}" data-y="{{ c['y'] }}" data-w="{{ c['w'] }}" data-h="{{ c['h'] }}">
