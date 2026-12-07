@@ -85,7 +85,7 @@ Only these paths answer through the tunnel (`PUBLIC_PATHS` / `PUBLIC_CLIP` in `a
 | `:5000/stream` | full-rate MJPEG of the public view, for focusing and testing |
 | `:5000/preview` | the public view about once a second with green (kite) and yellow (maybe, or turned down by the model) boxes, each with P(kite); search area, zones, areas and latest station wind |
 | `:5000/tracks.json` | the latest 50 tracks, summarised |
-| `:5001/` | labelling page: tap kite / rider / wing / unsure, and Save marks the rest not kite. The crops the model is least sure about come first (P nearest 0.5, shown on each crop, rescored after each model deploy). Review mode lists "not kite" by score. A per-day "nobody kiting" button. **Show search area** opens `/area.jpg` |
+| `:5001/` | labelling page: tap kite / rider / wing / unsure, and Save marks the rest not kite. The crops the model is least sure about come first (P nearest 0.5, shown on each crop, rescored after each model deploy). Review mode lists "not kite" by score. A per-day "nobody kiting" button. **Show search area** opens `/area.jpg`. A tile's **where** shows the spot wider (`/around/<id>.png`): tap a kite that sits off-centre and a crop centred on it is saved (like `/add`), and the tile turns unsure so its off-centre crop stays out of training |
 | `:5001/add` | add a kite the finder missed (mostly white kites against the far shore): click it on a recent sample at full size, pick a label and save. A click within 6 px of a finder candidate relabels that one instead |
 | `:5001/tracks` | Tracks page: day map of tracks coloured by station wind, kites per 10 min by zone, wind chart on the same time axis, tables |
 

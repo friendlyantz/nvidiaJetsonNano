@@ -42,6 +42,35 @@
                      background: var(--panel); color: var(--text); border: 1px solid #444; }
         .days { margin-top: 18px; }
         a.nav { color: var(--text); }
+        /* "where": the spot wider, to tap a kite that sits off-centre. */
+        .fix { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 10; overflow: auto;
+               background: rgba(0, 0, 0, 0.8); display: flex; justify-content: center;
+               align-items: flex-start; padding: 16px; box-sizing: border-box; }
+        .fix[hidden] { display: none; }
+        .fixbox { background: var(--panel); border-radius: 10px; padding: 12px; width: 100%;
+                  max-width: 520px; box-sizing: border-box; }
+        .fixhead { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+        .fixhead p { margin: 0; }
+        .fixstage { position: relative; margin: 10px 0; cursor: crosshair; touch-action: manipulation; }
+        .fixstage img { display: block; width: 100%; aspect-ratio: 1; image-rendering: pixelated;
+                        background: #000; }
+        .sq { position: absolute; box-sizing: border-box; pointer-events: none; }
+        .sq.crop { border: 1px dashed rgba(255, 255, 255, 0.7); }
+        .sq.box { border: 1px solid rgba(255, 255, 255, 0.7); }
+        .sq.newcrop { border: 2px solid #ff3b3b; }
+        .sq.spot { border: 2px solid #ff3b3b; }
+        .sq.kite { border: 2px solid var(--kite); }
+        .sq.rider { border: 2px solid var(--rider); }
+        .sq.wing { border: 2px solid var(--wing); }
+        .sq.unsure { border: 2px solid var(--unsure); }
+        .fixrow { display: flex; gap: 12px; align-items: flex-start; }
+        .fixrow canvas { flex: none; width: 128px; height: 128px; image-rendering: pixelated;
+                         border: 1px solid #333; border-radius: 4px; background: #000; }
+        .fixrow .labels label { display: inline-block; margin: 0 10px 6px 0; white-space: nowrap; }
+        button.x { font-size: 1.1em; padding: 0.2em 0.6em; border-radius: 6px; cursor: pointer;
+                   background: var(--bg); color: var(--text); border: 1px solid #444; }
+        button.save:disabled { opacity: 0.4; cursor: default; }
+        #fixsave { font-size: 0.95em; padding: 0.45em 1em; margin-top: 4px; }
     </style>
 </head>
 <body>
@@ -66,7 +95,9 @@
         rider: wing foilers, windsurfers), again for unsure (amber), once more to clear. A kite
         foiler's kite is a kite.
         Save marks everything else on the page as not a kite.
-        The small inset is the same spot a minute earlier. "where" shows a wider view.
+        The small inset is the same spot a minute earlier. "where" shows the spot wider: if a
+        kite sits off-centre in its crop, tap the kite there to save a crop centred on it, and this
+        tile turns unsure so the off-centre one stays out of training.
         The ones the model is least sure about come first; the corner number is its guess that
         it's a kite.
         <a class="nav" href="/?review=1">Review ones marked not kite</a> ·
@@ -79,14 +110,16 @@
     {% if todo %}
     <div class="grid">
         {% for c in todo %}
-        <div class="tile" data-id="{{ c['id'] }}">
+        <div class="tile" data-id="{{ c['id'] }}" data-cx="{{ c['cx'] }}" data-cy="{{ c['cy'] }}"
+             data-ax="{{ c['ax'] }}" data-ay="{{ c['ay'] }}"
+             data-x="{{ c['x'] }}" data-y="{{ c['y'] }}" data-w="{{ c['w'] }}" data-h="{{ c['h'] }}">
             <span class="tag"></span>
             {% if c['kite_p'] is not none %}<span class="p" title="the model's P(kite)">{{ (c['kite_p'] * 100) | round | int }}%</span>{% endif %}
             <img class="now" src="/crop/{{ c['id'] }}.png" alt="candidate {{ c['id'] }}">
             <img class="prev" src="/crop/{{ c['id'] }}.png?prev=1" alt="a minute earlier">
             <div class="meta">
                 <span>{{ c['taken'][5:16] }}{% if c['busy'] %} · busy{% endif %}{% if not review and c['changed'] %} · <span title="from the live finder: a public box unless the model learns otherwise">live</span>{% endif %}</span>
-                <a href="/context/{{ c['id'] }}.jpg" target="_blank" rel="noopener">where</a>
+                <a class="where" href="/context/{{ c['id'] }}.jpg" target="_blank" rel="noopener">where</a>
             </div>
         </div>
         {% endfor %}
@@ -102,6 +135,33 @@
     {% else %}
     <p>Nothing to label right now. New candidates appear about a minute after each frame.</p>
     {% endif %}
+
+    <div class="fix" id="fix" hidden>
+        <div class="fixbox" role="dialog" aria-label="Where it is">
+            <div class="fixhead">
+                <p class="help">Dashed: this tile's crop. Kite off-centre? Tap the middle of the kite
+                    (or a rider or wing). The preview is the crop that gets saved.</p>
+                <button class="x" id="fixclose" aria-label="Close">✕</button>
+            </div>
+            <div class="fixstage" id="fixstage">
+                <img id="fiximg" alt="the spot around this candidate">
+            </div>
+            <div class="fixrow">
+                <canvas id="fixcrop" width="{{ crop }}" height="{{ crop }}" title="the crop the model sees"></canvas>
+                <div>
+                    <div class="labels">
+                        <label><input type="radio" name="fixlabel" value="kite" checked> kite</label>
+                        <label><input type="radio" name="fixlabel" value="rider"> rider</label>
+                        <label><input type="radio" name="fixlabel" value="wing"> wing</label>
+                        <label><input type="radio" name="fixlabel" value="unsure"> unsure</label>
+                    </div>
+                    <button class="save" id="fixsave" disabled>Save centred</button>
+                    <p class="stats" id="fixstatus"></p>
+                    <a class="nav stats" id="fixwider" target="_blank" rel="noopener">wider view</a>
+                </div>
+            </div>
+        </div>
+    </div>
 
     {% if days and not review %}
     <div class="days">
@@ -126,16 +186,18 @@
             if (s) s.textContent = REVIEW ? k + ' to kite, ' + r + ' to rider, ' + g + ' to wing, ' + u + ' to unsure'
                                           : k + ' kite, ' + r + ' rider, ' + g + ' wing, ' + u + ' unsure, ' + (tiles.length - k - r - g - u) + ' not kite';
         }
+        function setState(t, next) {
+            t.classList.remove('kite', 'rider', 'wing', 'unsure');
+            if (next) t.classList.add(next);
+            t.dataset.state = next;
+            t.querySelector('.tag').textContent = next;
+            summary();
+        }
         tiles.forEach(function (t) {
             t.addEventListener('click', function (e) {
                 if (e.target.tagName === 'A') return;
                 var i = STATES.indexOf(t.dataset.state || '');
-                var next = STATES[(i + 1) % STATES.length];
-                t.classList.remove('kite', 'rider', 'wing', 'unsure');
-                if (next) t.classList.add(next);
-                t.dataset.state = next;
-                t.querySelector('.tag').textContent = next;
-                summary();
+                setState(t, STATES[(i + 1) % STATES.length]);
             });
         });
         function post(url, body) {
@@ -167,6 +229,122 @@
                     .catch(function (e) { alert('Not saved: ' + e.message); });
             });
         });
+
+        // "where": the spot wider. Tapping a kite there saves a crop centred
+        // on it (POST /add, like the add page), and the tile, whose crop has
+        // the kite off-centre, turns unsure: unsure is left out of training.
+        (function () {
+            var AROUND = {{ around }}, CROP = {{ crop }}, FRAME_W = {{ frame_w }}, FRAME_H = {{ frame_h }};
+            var fix = document.getElementById('fix'), img = document.getElementById('fiximg');
+            var stage = document.getElementById('fixstage'), canvas = document.getElementById('fixcrop');
+            var ctx = canvas.getContext('2d'), saveBtn = document.getElementById('fixsave');
+            var statusEl = document.getElementById('fixstatus'), wider = document.getElementById('fixwider');
+            var tile = null, at = null, marks = [], newCrop = null, spot = null;
+
+            function cropAt(cx, cy) {
+                return { x: Math.min(Math.max(cx - CROP / 2, 0), FRAME_W - CROP),
+                         y: Math.min(Math.max(cy - CROP / 2, 0), FRAME_H - CROP) };
+            }
+            // Full-frame pixels to a square over the picture, in % of it.
+            function square(cls, x, y, w, h) {
+                var d = document.createElement('div');
+                d.className = 'sq ' + cls;
+                d.style.left = ((x - +tile.dataset.ax) / AROUND * 100) + '%';
+                d.style.top = ((y - +tile.dataset.ay) / AROUND * 100) + '%';
+                d.style.width = (w / AROUND * 100) + '%';
+                d.style.height = (h / AROUND * 100) + '%';
+                stage.appendChild(d);
+                marks.push(d);
+                return d;
+            }
+            function preview(cx, cy) {
+                var o = cropAt(cx, cy);
+                ctx.imageSmoothingEnabled = false;
+                ctx.clearRect(0, 0, CROP, CROP);
+                if (img.complete && img.naturalWidth)
+                    ctx.drawImage(img, o.x - +tile.dataset.ax, o.y - +tile.dataset.ay, CROP, CROP, 0, 0, CROP, CROP);
+            }
+            function forget(d) { if (d) { d.remove(); marks.splice(marks.indexOf(d), 1); } }
+            function open(t) {
+                tile = t;
+                at = null;
+                marks.forEach(function (d) { d.remove(); });
+                marks = [];
+                newCrop = spot = null;
+                var o = cropAt(+t.dataset.cx, +t.dataset.cy), pad = 2;
+                square('crop', o.x, o.y, CROP, CROP);
+                square('box', +t.dataset.x - pad, +t.dataset.y - pad, +t.dataset.w + 2 * pad, +t.dataset.h + 2 * pad);
+                ctx.clearRect(0, 0, CROP, CROP);
+                var url = '/around/' + t.dataset.id + '.png';
+                img.onload = function () { if (tile === t && !at) preview(+t.dataset.cx, +t.dataset.cy); };
+                if (img.getAttribute('src') === url && img.complete) img.onload(); else img.src = url;
+                wider.href = '/context/' + t.dataset.id + '.jpg';
+                saveBtn.disabled = true;
+                statusEl.textContent = '';
+                fix.hidden = false;
+            }
+            function shut() { fix.hidden = true; tile = null; }
+
+            document.querySelectorAll('a.where').forEach(function (a) {
+                a.addEventListener('click', function (e) {
+                    e.preventDefault();
+                    open(a.closest('.tile'));
+                });
+            });
+            document.getElementById('fixclose').addEventListener('click', shut);
+            fix.addEventListener('click', function (e) { if (e.target === fix) shut(); });
+            document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !fix.hidden) shut(); });
+
+            stage.addEventListener('click', function (e) {
+                if (!tile) return;
+                var r = img.getBoundingClientRect();
+                var px = Math.min(Math.max(Math.floor((e.clientX - r.left) / r.width * AROUND), 0), AROUND - 1);
+                var py = Math.min(Math.max(Math.floor((e.clientY - r.top) / r.height * AROUND), 0), AROUND - 1);
+                at = { x: +tile.dataset.ax + px, y: +tile.dataset.ay + py };
+                forget(newCrop);
+                forget(spot);
+                var o = cropAt(at.x, at.y);
+                newCrop = square('newcrop', o.x, o.y, CROP, CROP);
+                spot = square('spot', at.x - 3, at.y - 3, 7, 7);
+                preview(at.x, at.y);
+                saveBtn.disabled = false;
+                statusEl.textContent = '';
+            });
+
+            saveBtn.addEventListener('click', function () {
+                if (!tile || !at) return;
+                var label = document.querySelector('input[name=fixlabel]:checked').value;
+                var t = tile, where = at;
+                saveBtn.disabled = true;
+                post('/add', { of: +t.dataset.id, x: where.x, y: where.y, label: label }).then(function (res) {
+                    // Keep the page in step, or Save page would mark it not kite again.
+                    var same = document.querySelector('.tile[data-id="' + res.id + '"]');
+                    if (same) setState(same, label);
+                    var msg;
+                    if (same === t) {
+                        msg = 'That is this tile\'s own centre: marked it ' + label + '.';
+                    } else {
+                        msg = res.relabelled ? 'The finder already had that spot: relabelled it ' + label + '.'
+                                             : 'Saved a centred crop as ' + label + '.';
+                        var s = t.dataset.state || '';
+                        if (s === '' || s === 'kite') {
+                            setState(t, 'unsure');
+                            msg += ' This tile is now unsure' + (REVIEW ? ' (Save changes to keep it).' : ' (Save page to keep it).');
+                        }
+                    }
+                    if (tile !== t) return;
+                    forget(newCrop);
+                    forget(spot);
+                    newCrop = spot = null;
+                    square(label, where.x - 3, where.y - 3, 7, 7);
+                    at = null;
+                    statusEl.textContent = msg;
+                }).catch(function (e) {
+                    saveBtn.disabled = false;
+                    statusEl.textContent = 'Not saved: ' + e.message;
+                });
+            });
+        })();
         summary();
     </script>
 </body>

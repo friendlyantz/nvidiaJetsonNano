@@ -8,7 +8,9 @@ else on the page counts as not a kite. Those labels train the kite model.
 Once a model is live, it scores each unlabelled crop and the page shows the
 ones it is least sure about first: those labels teach it the most. Kites the
 finder misses (white ones against the far shore, mostly) can be added by hand
-on /add: click one on a recent sample and its crop is saved, labelled.
+on /add: click one on a recent sample and its crop is saved, labelled. A
+tile whose kite sits off-centre can be fixed from its "where" view: tap the
+kite there and a crop centred on it is saved the same way.
 
 It never touches the camera, so it can be restarted at any time.
 """
@@ -61,6 +63,9 @@ PAGE_SIZE = 48
 ADD_SAMPLES = 30
 ADD_BOX = 4
 ADD_SNAP_PX = 6
+# The labelling page's "where" view: this many pixels square around a
+# candidate, enough to re-centre on a kite anywhere in its crop.
+AROUND = 160
 SAMPLE_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}/\d{6}(_band_\d+_\d+)?\.jpg$")
 
 # RIDER: a person in the water, usually the dark spot below-left of a kite.
@@ -385,7 +390,7 @@ def index():
     with closing(connect()) as conn:
         if review:
             todo = conn.execute(
-                "SELECT id, taken, score, busy, kite_p FROM candidates WHERE label = ?"
+                "SELECT id, taken, score, busy, kite_p, x, y, w, h FROM candidates WHERE label = ?"
                 " ORDER BY kite_p IS NULL, kite_p DESC, score DESC, taken DESC LIMIT ? OFFSET ?",
                 (NOT_KITE, PAGE_SIZE, page * PAGE_SIZE)).fetchall()
         else:
@@ -393,7 +398,7 @@ def index():
             # their labels teach it the most. Without a model, or for crops
             # it hasn't scored yet: quiet spots first, newest first.
             todo = conn.execute(
-                "SELECT id, taken, score, busy, kite_p, changed FROM candidates WHERE label IS NULL"
+                "SELECT id, taken, score, busy, kite_p, changed, x, y, w, h FROM candidates WHERE label IS NULL"
                 " ORDER BY kite_p IS NULL, ABS(kite_p - 0.5), busy, taken DESC, score DESC LIMIT ?",
                 (PAGE_SIZE,)).fetchall()
         counts = {row[0]: row[1] for row in conn.execute(
@@ -403,8 +408,12 @@ def index():
             " WHERE label IS NULL GROUP BY day ORDER BY day DESC").fetchall()
         frames = conn.execute("SELECT COUNT(*), MAX(taken) FROM frames").fetchone()
     more = review and len(todo) == PAGE_SIZE
+    todo = [dict(c, cx=c["x"] + c["w"] // 2, cy=c["y"] + c["h"] // 2) for c in todo]
+    for c in todo:
+        c["ax"], c["ay"] = around_origin(c["cx"], c["cy"])
     return render_template("label.html", todo=todo, days=days, frames=frames,
                            review=review, page=page, more=more,
+                           around=AROUND, crop=finder.CROP, frame_w=finder.FRAME_W, frame_h=finder.FRAME_H,
                            kites=counts.get(KITE, 0), riders=counts.get(RIDER, 0), wings=counts.get(WING, 0),
                            not_kites=counts.get(NOT_KITE, 0),
                            unsure=counts.get(UNSURE, 0), unlabelled=counts.get(-1, 0))
@@ -435,6 +444,26 @@ def context_image(cid):
     view = cv2.resize(view, None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST)
     ok, jpeg = cv2.imencode(".jpg", view, [cv2.IMWRITE_JPEG_QUALITY, 90])
     return Response(jpeg.tobytes(), mimetype="image/jpeg")
+
+
+def around_origin(cx, cy):
+    """Top-left of the AROUND view of a candidate centred at (cx, cy)."""
+    return (min(max(cx - AROUND // 2, 0), finder.FRAME_W - AROUND),
+            min(max(cy - AROUND // 2, 0), finder.FRAME_H - AROUND))
+
+
+@app.route("/around/<int:cid>.png")
+def around_image(cid):
+    """The plain pixels around a candidate, for the labelling page's "where"
+    view, where a kite that sits off-centre in its crop can be tapped. The
+    page draws the boxes."""
+    row = candidate(cid)
+    frame = finder.load_frame(row["frame"])
+    if frame is None:
+        abort(404)
+    x0, y0 = around_origin(row["x"] + row["w"] // 2, row["y"] + row["h"] // 2)
+    ok, png = cv2.imencode(".png", frame[y0:y0 + AROUND, x0:x0 + AROUND])
+    return Response(png.tobytes(), mimetype="image/png", headers={"Cache-Control": "max-age=86400"})
 
 
 @app.route("/area.jpg")
@@ -728,12 +757,23 @@ def sample_image(day, name):
 def add_kite():
     """Save the spot clicked on a sample (full-frame x, y) with its label,
     like a labelled candidate. A click on a candidate the finder already has
-    relabels that one."""
+    relabels that one. The sample is named, or, from the labelling page's
+    "where" view, given as the candidate it was found on ("of": its id)."""
     data = request.get_json(force=True) or {}
-    rel = str(data.get("sample", ""))
     label = {"kite": KITE, "rider": RIDER, "wing": WING, "unsure": UNSURE}.get(data.get("label"))
-    path = os.path.join(SAMPLES_DIR, rel)
-    if not SAMPLE_NAME.match(rel) or label is None or not os.path.exists(path):
+    prev_path = None
+    if data.get("of") is not None:
+        try:
+            row = candidate(int(data["of"]))
+        except (TypeError, ValueError):
+            abort(400)
+        path, prev_path = row["frame"], row["prev_frame"]
+    else:
+        rel = str(data.get("sample", ""))
+        if not SAMPLE_NAME.match(rel):
+            abort(400)
+        path = os.path.join(SAMPLES_DIR, rel)
+    if label is None or not os.path.exists(path):
         abort(400)
     try:
         cx, cy = int(data["x"]), int(data["y"])
@@ -756,10 +796,12 @@ def add_kite():
             conn.commit()
         return jsonify(id=near["id"], relabelled=True)
 
-    # The sample before it, for the "a minute earlier" inset.
-    samples = sorted(glob.glob(os.path.join(SAMPLES_DIR, "*", "*.jpg")))
-    i = samples.index(path) if path in samples else 0
-    prev_path = samples[i - 1] if i > 0 else path
+    # The sample before it, for the "a minute earlier" inset: the one the
+    # finder compared it with, when it came from a candidate.
+    if prev_path is None:
+        samples = sorted(glob.glob(os.path.join(SAMPLES_DIR, "*", "*.jpg")))
+        i = samples.index(path) if path in samples else 0
+        prev_path = samples[i - 1] if i > 0 else path
     before = finder.load_frame(prev_path)
     if before is None:
         prev_path, before = path, frame
