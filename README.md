@@ -118,7 +118,8 @@ It's trained on the laptop with `kitecam/train/train.py`. The mise tasks in `mis
 | `mise run sync` | copies labels and crops from the Jetson to `~/kitecam-data/`, outside the repo |
 | `mise run check <day>` | trains without that day and shows how the model does on it |
 | `mise run train` | trains on every labelled day |
-| `mise run replay` | replays the `data/recordings/` captures through the live detector with other rule settings (the green public boxes burnt into them are painted out) |
+| `mise run video <day> [HH]` | copies a day (or one hour) of the all-day video to `~/kitecam-data/video/` |
+| `mise run replay [source…]` | replays the `data/recordings/` captures (the green public boxes burnt into them are painted out), or hours of the all-day video (`~/kitecam-data/video/<day>`, `--from`/`--to` HH:MM), through the live detector with other rule settings, or with two models (`--model` twice). `--sheets DIR --kites` saves pictures of the boxed tracks |
 | `mise run deploy` | makes the trained model live (asks first; atomic, keeps `kite.prev.onnx`) |
 | `mise run rollback` | goes back to the previous model |
 | `mise run retrain` | sync, train, deploy |

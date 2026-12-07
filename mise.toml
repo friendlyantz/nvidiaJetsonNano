@@ -38,7 +38,7 @@ dir = "{{config_root}}/kitecam/train"
 run = "python train.py --test-day"
 
 [tasks.replay]
-description = "Replay the synced /stream recordings through the live detector with other rule settings"
+description = "Replay /stream recordings or all-day video through the live detector: mise run replay [folder | .h265 | video day] [--model A --model B] [--from HH:MM --to HH:MM]"
 depends = ["setup"]
 dir = "{{config_root}}/kitecam/train"
 run = "python replay.py"
