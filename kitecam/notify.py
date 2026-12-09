@@ -7,7 +7,7 @@ an optional "server" (default https://ntfy.sh). Without it nothing is sent.
 ntfy.sh's free plan allows 250 messages a day per home IP address, and
 anyone can subscribe to a topic, so this announces kiting sessions, not
 kites:
-  - a session is kite tracks (seen in MIN_HITS+ checks, the model at least
+  - a session is kite tracks (seen in MIN_HITS+ checks over MIN_SECONDS+, the model at least
     MIN_P sure: stricter than the public boxes, since few tracks trigger it;
     and moving, see finder.MIN_MOVE_PX) with less than SESSION_GAP_S
     between them;
@@ -39,6 +39,9 @@ CHECK_EVERY_S = 60
 WINDOW_S = 15 * 60
 MIN_TRACKS = 2
 MIN_HITS = 3
+# 3 checks spanned 2 s at one check a second; at two a second the time keeps
+# the bar where it was, for old and new tracks alike.
+MIN_SECONDS = 2.0
 MIN_P = 0.7
 SESSION_GAP_S = 30 * 60
 MIN_APART_S = 15 * 60
@@ -64,8 +67,8 @@ def kite_tracks(tracks_db, since):
         if "kite_p" not in [r[1] for r in conn.execute("PRAGMA table_info(tracks)")]:
             return []
         rows = conn.execute(
-            "SELECT started, ended, clip, path FROM tracks WHERE ended >= ? AND hits >= ? AND kite_p >= ?"
-            " ORDER BY started", (since, MIN_HITS, max(MIN_P, finder.KITE_P))).fetchall()
+            "SELECT started, ended, clip, path FROM tracks WHERE ended >= ? AND hits >= ? AND ended - started >= ?"
+            " AND kite_p >= ? ORDER BY started", (since, MIN_HITS, MIN_SECONDS, max(MIN_P, finder.KITE_P))).fetchall()
     tracks = [(started, ended, clip, json.loads(path)) for started, ended, clip, path in rows]
     return [t for t in tracks if finder.moved(t[3]) >= finder.MIN_MOVE_PX]
 

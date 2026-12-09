@@ -112,10 +112,14 @@ VIDEO_PIPELINE = ("appsrc ! video/x-raw, format=BGR ! videoconvert ! video/x-raw
                   "nvv4l2h265enc ratecontrol-enable=0 quant-i-frames=%d quant-p-frames=%d preset-level=4 "
                   "iframeinterval=60 insert-sps-pps=1 ! h265parse ! filesink location=%s")
 
-# Live kite detection on the raw frame, about once a second. Confirmed kites
-# get a box in the public view (PUBLIC_KITE_BOXES); the LAN-only /preview
-# page also shows the maybes and the search area.
-LIVE_CHECK_S = 1.0
+# Live kite detection on the raw frame, on every camera frame (two a second).
+# Confirmed kites get a box in the public view (PUBLIC_KITE_BOXES); the
+# LAN-only /preview page also shows the maybes and the search area.
+LIVE_CHECK_S = 0.5
+# The search model on the GPU (kitecam/search.py) suggests spots the rules
+# miss; the kite model still judges every one. False: the rules alone, as
+# before 10 Dec 2026. Without the engine file it runs on the rules alone too.
+LIVE_SEARCH = True
 PUBLIC_KITE_BOXES = True
 # Auto-exposure takes about a minute to settle after the camera starts.
 # Comparing against a washed-out frame from then makes everything look new.
@@ -136,16 +140,26 @@ live_state = {"ready": False, "checked": 0.0, "kites": [], "maybe": [], "area": 
 # is deleted after CLIP_KEEP_S (and never more than CLIP_KEEP are kept).
 CLIPS_DIR = os.environ.get("KITECAM_CLIPS_DIR", "/srv/kitecam/data/clips")
 CLIP_MIN_HITS = 4
+# ... over at least this long: 4 checks spanned 3 s at one check a second.
+CLIP_MIN_S = 3.0
 # Clips stay public for days, so they need more certainty than a live box
 # (finder.KITE_P): a paddleboard at 0.55 made one on the first day.
 CLIP_MIN_P = 0.7
-CLIP_MAX_FRAMES = 10
+CLIP_MAX_FRAMES = 20   # 10 s of checks, played at double speed
 CLIP_COLOURS = 64
 # A week, so "Recent kiters" still has something during a flat spell. With
 # the model, only confident kites get clips: tens a day at most.
 CLIP_KEEP_S = 7 * 24 * 3600
 CLIP_KEEP = 1000
 CLIP_PRUNE_EVERY_S = 600
+# One kite is often followed as several tracks in a row (lost behind a palm,
+# in glare), and each could make a clip: 1,607 in one busy evening, which
+# pushed the whole week out of CLIP_KEEP. A track that starts within
+# CLIP_CHAIN_S and CLIP_CHAIN_PX of where a clipped track ended counts as
+# the same kite, and gets no clip of its own within CLIP_SAME_KITE_S.
+CLIP_CHAIN_S = 30
+CLIP_CHAIN_PX = 200
+CLIP_SAME_KITE_S = 180
 RECENT_SHOWN = 3
 clips_lock = threading.Lock()
 
@@ -298,18 +312,41 @@ def cameraLoop(video_capture):
     return frames
 
 
+def make_search():
+    """The GPU search model, or None (the rules alone)."""
+    if not LIVE_SEARCH:
+        return None
+    try:
+        import search
+        with open(WATER_PATH) as f:
+            x0, y0, _, _ = finder.band(json.load(f)["polygon"])
+        s = search.Search((x0, y0))
+        print("search model: %s, band %dx%d at %d,%d" % (search.ENGINE_PATH, s.w, s.h, x0, y0), flush=True)
+        return s
+    except Exception as e:
+        print("search model off: %s" % e, flush=True)
+        return None
+
+
 def detectKites():
     global live_state
     detector = None
-    views = collections.deque(maxlen=40)  # (time, public view) for clips
+    views = collections.deque(maxlen=80)  # (time, public view) for clips
+    chains = []  # [ended, x, y, clipped at]: recent clipped kites, for CLIP_SAME_KITE_S
     pruned = 0
+    checked, last_frames = 0.0, None
     os.makedirs(os.path.dirname(TRACKS_DB), exist_ok=True)
     db = open_tracks_db()
-    while not stop_requested.wait(LIVE_CHECK_S):
+    # Each check starts LIVE_CHECK_S after the last one started (not after it
+    # ended), and only on a new camera frame.
+    while not stop_requested.wait(max(0.02, LIVE_CHECK_S - (time.time() - checked))):
         if time.time() - pruned >= CLIP_PRUNE_EVERY_S:
             pruned = time.time()
             prune_clips(pruned)
         frames, started = latest_frames, camera_started
+        if frames is not None and frames is last_frames:
+            continue
+        checked, last_frames = time.time(), frames
         if frames is None:
             # Camera asleep (or starting): start afresh when it's back, so
             # the morning is never compared with last night's frames.
@@ -328,7 +365,7 @@ def detectKites():
                               "area": None, "zones": [], "dark": True}
             continue
         if detector is None:
-            detector = finder.LiveDetector(WATER_PATH, model_path=finder.MODEL_PATH)
+            detector = finder.LiveDetector(WATER_PATH, model_path=finder.MODEL_PATH, search=make_search())
         try:
             raw, view = frames
             now = time.time()
@@ -344,13 +381,33 @@ def detectKites():
                 if track["hits"] < 2 or (p is not None and p < LOG_MIN_P):
                     continue
                 clip = None
-                if (track["hits"] >= CLIP_MIN_HITS and finder.is_kite(track, CLIP_MIN_P) and path_in_view(track)
-                        and finder.moved(track["path"]) >= finder.MIN_MOVE_PX):  # not a mast
+                if (track["hits"] >= CLIP_MIN_HITS and track["path"][-1][0] - track["path"][0][0] >= CLIP_MIN_S
+                        and finder.is_kite(track, CLIP_MIN_P) and path_in_view(track)
+                        and finder.moved(track["path"]) >= finder.MIN_MOVE_PX  # not a mast
+                        and not same_kite_clipped(chains, track)):
                     clip = save_clip(track, list(views))
                 log_track(db, track, clip, detector.water)
         except Exception:
             traceback.print_exc()
             stop_requested.wait(60)  # retry, without flooding the log
+
+def same_kite_clipped(chains, track):
+    """True if this track looks like a kite clipped less than CLIP_SAME_KITE_S
+    ago (it starts near where one of its tracks ended). Updates chains:
+    the track becomes the newest end of its kite, clipped now if not."""
+    first, last = track["path"][0], track["path"][-1]
+    sx, sy = first[1] + first[3] / 2.0, first[2] + first[4] / 2.0
+    chains[:] = [c for c in chains if last[0] - c[0] <= CLIP_SAME_KITE_S + CLIP_CHAIN_S]
+    end = [last[0], last[1] + last[3] / 2.0, last[2] + last[4] / 2.0]
+    for c in chains:
+        if 0 <= first[0] - c[0] <= CLIP_CHAIN_S and abs(sx - c[1]) <= CLIP_CHAIN_PX and abs(sy - c[2]) <= CLIP_CHAIN_PX:
+            c[:3] = end
+            if last[0] - c[3] < CLIP_SAME_KITE_S:
+                return True
+            c[3] = last[0]
+            return False
+    chains.append(end + [last[0]])
+    return False
 
 def log_track(db, track, clip, water):
     path = [[round(p[0], 1)] + [int(v) for v in p[1:5]] + [round(v, 2) for v in p[5:]] for p in track["path"]]
@@ -432,8 +489,9 @@ def save_clip(track, views):
                         "%s_%d.gif" % (started.strftime("%H%M%S"), int(track["cx"])))
     full = os.path.join(CLIPS_DIR, name)
     os.makedirs(os.path.dirname(full), exist_ok=True)
-    # One frame per second, played at double speed.
-    images[0].save(full, "GIF", save_all=True, append_images=images[1:], duration=500, loop=0)
+    # One frame per check, played at double speed.
+    images[0].save(full, "GIF", save_all=True, append_images=images[1:],
+                   duration=int(LIVE_CHECK_S * 500), loop=0)
     entry = {"file": name, "at": round(path[0][0]), "seconds": round(path[-1][0] - path[0][0])}
     with clips_lock:
         recent_clips = [entry] + recent_clips

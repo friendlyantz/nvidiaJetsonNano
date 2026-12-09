@@ -87,8 +87,8 @@ def kite_tracks(tracks_db, since, until):
             return []
         rows = conn.execute(
             "SELECT started, ended, kite_p, path FROM tracks"
-            " WHERE ended >= ? AND started <= ? AND hits >= ? AND kite_p >= ? ORDER BY started",
-            (since, until, notify.MIN_HITS, max(notify.MIN_P, finder.KITE_P))).fetchall()
+            " WHERE ended >= ? AND started <= ? AND hits >= ? AND ended - started >= ? AND kite_p >= ? ORDER BY started",
+            (since, until, notify.MIN_HITS, notify.MIN_SECONDS, max(notify.MIN_P, finder.KITE_P))).fetchall()
     tracks = [(s, e, p, json.loads(path)) for s, e, p, path in rows]
     return [t for t in tracks if finder.moved(t[3]) >= finder.MIN_MOVE_PX]
 

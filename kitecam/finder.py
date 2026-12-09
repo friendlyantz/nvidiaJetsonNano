@@ -282,6 +282,12 @@ TRACK_SPEED_S = 4
 TRACK_MAX_SPEED = 15
 # Unseen longer than this, a track counts as having had a gap.
 TRACK_GAP_S = 2.5
+# A confirmed kite keeps its box while it was seen this recently. In
+# seconds, not checks, so it means the same at one or two checks a second
+# (it was "in the last two checks" at one a second).
+BOX_KEEP_S = 1.5
+# A search model spot this close to a rules candidate is that candidate.
+SEARCH_SAME_PX = 12
 
 
 class LiveDetector:
@@ -351,8 +357,10 @@ class LiveDetector:
     def __init__(self, water_path, min_score=LIVE_MIN_SCORE, compare_s=15, min_area=LIVE_MIN_AREA,
                  min_long=LIVE_MIN_LONG, max_long=LIVE_MAX_LONG, match_px=40, model_path=None,
                  method=LIVE_METHOD, keep_s=TRACK_KEEP_S, grow_px_s=TRACK_GROW_PX_S, max_speed=TRACK_MAX_SPEED,
-                 split=LIVE_SPLIT, near=LIVE_NEAR):
+                 split=LIVE_SPLIT, near=LIVE_NEAR, search=None):
         self.water_path = water_path
+        self.search = search   # search.Search, or None for the rules alone
+        self.now = 0.0
         self.method = method
         self.min_score, self.compare_s, self.match_px = min_score, compare_s, match_px
         self.keep_s, self.grow_px_s, self.max_speed = keep_s, grow_px_s, max_speed
@@ -384,6 +392,15 @@ class LiveDetector:
             self.water, self.water_mtime = Water(self.water_path), mtime
             self.history.clear()
             self.tracks = []
+        self.now = now
+        spots = []
+        if self.search is not None:
+            # It keeps its own minute of history, so it runs on every check.
+            try:
+                spots = self.search.spots(frame, now, self.water)
+            except Exception as e:
+                print("search model off: %s" % e, flush=True)
+                self.search = None
 
         region = self.water.region(frame)
         if self.method == "changed":
@@ -407,6 +424,12 @@ class LiveDetector:
             found = candidates(current, before, self.water, self.max_long, self.split, self.near)
         strong = [c for c in found if c["score"] >= self.min_score and c["area"] >= self.min_area
                   and max(c["w"], c["h"]) >= self.min_long]
+        # The search model's spots the rules didn't offer join in, judged by
+        # the same model and followed by the same tracker.
+        for cx, cy, s in spots:
+            if all(abs(c["x"] + c["w"] / 2.0 - cx) > SEARCH_SAME_PX or abs(c["y"] + c["h"] / 2.0 - cy) > SEARCH_SAME_PX
+                   for c in strong):
+                strong.append({"x": cx - 3, "y": cy - 3, "w": 6, "h": 6, "area": 36, "score": 0.0, "search": round(s, 3)})
         if self.model is not None and strong:
             # Centred like the labelling page's crops, which the model learned from.
             crops = [crop(frame, c["x"] + c["w"] // 2, c["y"] + c["h"] // 2) for c in strong]
@@ -482,9 +505,10 @@ class LiveDetector:
         self.tracks = kept
 
     def kites(self):
-        """Confirmed kites: seen at least twice, in the last two checks, and
-        (with a model) looking like a kite on average."""
-        return [self._box(t) for t in self.tracks if t["hits"] >= 2 and t["misses"] <= 1 and is_kite(t)]
+        """Confirmed kites: seen at least twice, the last time within
+        BOX_KEEP_S, and (with a model) looking like a kite on average."""
+        return [self._box(t) for t in self.tracks
+                if t["hits"] >= 2 and self.now - t["last"] <= BOX_KEEP_S and is_kite(t)]
 
     def maybe(self):
         """For the preview: strong candidates seen once so far, and tracks
