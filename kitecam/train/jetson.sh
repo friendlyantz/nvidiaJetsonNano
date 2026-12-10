@@ -31,7 +31,8 @@ for name in ("kitecam.db", "tracks.db", "wind.db"):
 PY
     mkdir -p "$DATA"
     rsync -a -e "$RSYNC_SSH" "$KITECAM_HOST:/tmp/kitecam-sync/" "$DATA/"
-    rsync -a -e "$RSYNC_SSH" "$KITECAM_HOST:/srv/kitecam/data/candidates" \
+    # The crops' loops (*_loop.gif) are for the labelling page only.
+    rsync -a -e "$RSYNC_SSH" --exclude '*_loop.gif' "$KITECAM_HOST:/srv/kitecam/data/candidates" \
         "$KITECAM_HOST:/srv/kitecam/data/recordings" "$DATA/"
     ssh_jetson 'rm -r /tmp/kitecam-sync'
     python - "$DATA/kitecam.db" <<'PY'

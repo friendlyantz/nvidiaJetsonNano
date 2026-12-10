@@ -126,10 +126,10 @@
              data-x="{{ c['x'] }}" data-y="{{ c['y'] }}" data-w="{{ c['w'] }}" data-h="{{ c['h'] }}">
             <span class="tag"></span>
             {% if c['kite_p'] is not none %}<span class="p" title="the model's P(kite)">{{ (c['kite_p'] * 100) | round | int }}%</span>{% endif %}
-            <img class="now" src="/crop/{{ c['id'] }}.png" alt="candidate {{ c['id'] }}">
+            <img class="now" src="{% if c['loop'] %}/loop/{{ c['id'] }}.gif{% else %}/crop/{{ c['id'] }}.png{% endif %}" alt="candidate {{ c['id'] }}"{% if c['loop'] %} title="the next few seconds, double speed"{% endif %}>
             <img class="prev" src="/crop/{{ c['id'] }}.png?prev=1" alt="a minute earlier">
             <div class="meta">
-                <span>{{ c['taken'][5:16] }}{% if c['busy'] %} · busy{% endif %}{% if not review and c['changed'] %} · <span title="from the live finder: a public box unless the model learns otherwise">live</span>{% endif %}</span>
+                <span>{{ c['taken'][5:16] }}{% if c['busy'] %} · busy{% endif %}{% if not review and c['changed'] %} · <span title="from the live finder: a public box unless the model learns otherwise">live</span>{% endif %}{% if c['search'] %} · <span title="found by the search model on the GPU">search</span>{% endif %}</span>
                 <a class="where" href="/context/{{ c['id'] }}.jpg" target="_blank" rel="noopener">where</a>
             </div>
         </div>

@@ -86,6 +86,16 @@ SAMPLES_DIR = os.environ.get("KITECAM_SAMPLES_DIR", "/srv/kitecam/samples")
 SAMPLE_INTERVAL_S = 60
 SAMPLE_FULL_EVERY_S = 3600
 last_full_sample = 0.0
+# With each band sample, for the labelling page (kitecam/labeler.py):
+# - the search model's spots at that moment, in HHMMSS_band_X_Y.spots.json
+#   beside it, so the spots only it finds reach the labelling queue too;
+# - the next few seconds of the band (BURST_FRAMES camera frames, ~0.5 s
+#   apart, stacked into one JPEG of the same name under BURSTS_DIR), so each
+#   candidate plays as a short loop and what moves shows. ~1.5 MB a minute,
+#   kept BURST_KEEP_DAYS days, outside the samples (mise run sync skips them).
+BURSTS_DIR = os.environ.get("KITECAM_BURSTS_DIR", "/srv/kitecam/bursts")
+BURST_FRAMES = 8
+BURST_KEEP_DAYS = 3
 
 # All-day video of the same band (rounded up to whole 16 px blocks), raw: no
 # text, boxes or blur. It's for replaying whole days through the detector and
@@ -131,6 +141,7 @@ CONFIG_PATH = os.environ.get("KITECAM_CONFIG", "/srv/kitecam/config.json")
 # detector never pairs a frame with the next one's view.
 latest_frames = None
 latest_view = None   # newest public view (cropped, with text), before JPEG
+latest_spots = None  # (time, [(cx, cy, score)]): the search model's newest spots
 camera_started = None
 live_state = {"ready": False, "checked": 0.0, "kites": [], "maybe": [], "area": None}
 
@@ -277,6 +288,7 @@ def cameraLoop(video_capture):
     # First sample after one interval: frames are washed out for about a
     # minute after start while auto-exposure settles.
     last_sample = time.time()
+    burst = None  # (path, band box, frames): the seconds after a sample, being collected
     while video_capture.isOpened() and not stop_requested.is_set() and camera_awake():
         return_key, raw = video_capture.read()
         if not return_key:
@@ -290,10 +302,21 @@ def cameraLoop(video_capture):
         else:
             recorder.stop()
 
+        if burst is not None:
+            x0, y0, x1, y1 = burst[1]
+            burst[2].append(raw[y0:y1, x0:x1].copy())
+            if len(burst[2]) >= BURST_FRAMES:
+                # Written off the camera thread: the JPEG takes ~0.2 s.
+                threading.Thread(target=save_burst, args=(burst[0], burst[2]), daemon=True).start()
+                burst = None
         if time.time() - last_sample >= SAMPLE_INTERVAL_S:
             # No training frames after dark: there's nothing to see.
             if sun.is_daylight(CONFIG_PATH):
-                save_sample(raw)
+                band = save_sample(raw)
+                if band is not None:
+                    day, stem, (x0, y0, x1, y1) = band
+                    burst = (os.path.join(BURSTS_DIR, day, stem + ".jpg"), band[2],
+                             [raw[y0:y1, x0:x1].copy()])
             last_sample = time.time()
 
         frame = crop(raw)
@@ -329,7 +352,7 @@ def make_search():
 
 
 def detectKites():
-    global live_state
+    global live_state, latest_spots
     detector = None
     views = collections.deque(maxlen=80)  # (time, public view) for clips
     chains = []  # [ended, x, y, clipped at]: recent clipped kites, for CLIP_SAME_KITE_S
@@ -370,6 +393,8 @@ def detectKites():
             raw, view = frames
             now = time.time()
             ready = detector.update(raw, now)
+            if detector.search is not None and detector.search.last is not None:
+                latest_spots = detector.search.last
             views.append((now, view))
             live_state = {"ready": ready, "checked": time.time(), "kites": detector.kites(),
                           "maybe": detector.maybe(), "area": detector.water.polygon,
@@ -629,6 +654,9 @@ def crop(frame):
     return view
 
 def save_sample(raw):
+    """Save a sample. For a band sample, also its search spots (if the search
+    model is on), and return (day, name without .jpg, band box) for its burst;
+    None for a full frame or if it wasn't saved."""
     global last_full_sample
     now = datetime.datetime.now()
     day_dir = os.path.join(SAMPLES_DIR, now.strftime("%Y-%m-%d"))
@@ -636,19 +664,47 @@ def save_sample(raw):
         os.makedirs(day_dir, exist_ok=True)
     except OSError as e:
         print("sample not saved: %s" % e, flush=True)
-        return
-    name, image = now.strftime("%H%M%S.jpg"), raw
+        return None
+    name, image, box = now.strftime("%H%M%S.jpg"), raw, None
     if time.time() - last_full_sample < SAMPLE_FULL_EVERY_S:
         try:
             with open(WATER_PATH) as f:
                 x0, y0, x1, y1 = finder.band(json.load(f)["polygon"])
             name = now.strftime("%H%M%S") + "_band_%d_%d.jpg" % (x0, y0)
-            image = raw[y0:y1, x0:x1]
+            image, box = raw[y0:y1, x0:x1], (x0, y0, x1, y1)
         except (OSError, ValueError, KeyError):
             pass  # no water area: keep the full frame
     if image is raw:
         last_full_sample = time.time()
+    if box is not None:
+        spots = latest_spots
+        # Written first: the labeller takes a sample once its .jpg is there.
+        # Only from the last check or two, so a moving kite is still at its spot.
+        if spots is not None and time.time() - spots[0] <= 2 * LIVE_CHECK_S:
+            try:
+                with open(os.path.join(day_dir, name[:-4] + ".spots.json"), "w") as f:
+                    json.dump([[cx, cy, round(score, 3)] for cx, cy, score in spots[1]], f)
+            except OSError as e:
+                print("search spots not saved: %s" % e, flush=True)
     cv2.imwrite(os.path.join(day_dir, name), image, [cv2.IMWRITE_JPEG_QUALITY, 90])
+    return None if box is None else (now.strftime("%Y-%m-%d"), name[:-4], box)
+
+def save_burst(path, frames):
+    """The seconds after a sample, stacked top to bottom into one JPEG (written
+    under a temporary name, then renamed, so the labeller never reads half a
+    file). A new day's folder also deletes the days past BURST_KEEP_DAYS."""
+    try:
+        day_dir = os.path.dirname(path)
+        if not os.path.isdir(day_dir):
+            os.makedirs(day_dir, exist_ok=True)
+            oldest = (datetime.date.today() - datetime.timedelta(days=BURST_KEEP_DAYS - 1)).strftime("%Y-%m-%d")
+            for d in os.listdir(BURSTS_DIR):
+                if re.match(r"^\d{4}-\d{2}-\d{2}$", d) and d < oldest:
+                    shutil.rmtree(os.path.join(BURSTS_DIR, d), ignore_errors=True)
+        cv2.imwrite(path[:-4] + ".part.jpg", np.vstack(frames), [cv2.IMWRITE_JPEG_QUALITY, 85])
+        os.replace(path[:-4] + ".part.jpg", path)
+    except Exception:
+        traceback.print_exc()
 
 class Recorder:
     """The all-day video (VIDEO_DIR). Used by the camera thread only. If

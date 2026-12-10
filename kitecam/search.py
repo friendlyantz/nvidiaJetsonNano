@@ -85,6 +85,7 @@ class Search:
         self.x = np.empty(self.engine.in_shape, np.float32)   # the net's input, filled in place
         self.ran = -1e9
         self.water, self.grid = None, None
+        self.last = None   # (time, spots) of the latest search that ran
 
     def _grid(self, water):
         """Window centres inside the water, as full-frame x and y."""
@@ -128,4 +129,5 @@ class Search:
             cx, cy = int(gx[i, j]), int(gy[i, j])
             if all(abs(cx - a) > APART_PX or abs(cy - b) > APART_PX for a, b, _ in out):
                 out.append((cx, cy, float(score[i, j])))
+        self.last = (now, out)
         return out

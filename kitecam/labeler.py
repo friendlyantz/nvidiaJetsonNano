@@ -30,6 +30,7 @@ from contextlib import closing
 
 import cv2
 import numpy as np
+from PIL import Image
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 import bora
@@ -54,9 +55,27 @@ SCORE_BATCH = 64
 # show (palm fronds, moored yachts) for the model to learn from.
 CHANGED_MIN_P = 0.3
 CHANGED_PER_SAMPLE = 10
+# The search model's spots (webcam/app.py saves them beside each sample as
+# .spots.json): the ones the rules didn't offer and the model gives at least
+# SEARCH_MIN_P, up to SEARCH_PER_SAMPLE, likeliest first. Mostly far kites
+# and still things (masts, hulls, specks on the horizon) the model can only
+# learn from here. Their crops end in _search.png.
+SEARCH_MIN_P = 0.1
+SEARCH_PER_SAMPLE = 4
+SEARCH_SAME_PX = 12
+# The seconds after each sample (webcam/app.py BURSTS_DIR): each crop gets a
+# short loop, CROP_loop.gif, so the page shows what moves. A sample waits up
+# to BURST_WAIT_S for its burst, then goes ahead without loops.
+BURSTS_DIR = os.environ.get("KITECAM_BURSTS_DIR", "/srv/kitecam/bursts")
+BURST_FRAMES = 8
+BURST_WAIT_S = 30
+LOOP_FRAME_MS = 250   # double speed, like the public clips
+LOOP_COLOURS = 64     # one palette for all frames
+LOOP_KEEP_DAYS = 7    # then the loops go (~40 KB each; the crops stay)
 # To tell what's new, the previous sample must be about a minute old.
 MAX_GAP_S = 150
 PAGE_SIZE = 48
+LIKELY_P = 0.7    # crops the model calls kites at this P or more come first in the queue
 # /add: how many recent samples it can step back through, the box an added
 # kite gets (its real size isn't known), and how close a click must be to a
 # candidate the finder already has to relabel that one instead.
@@ -154,6 +173,51 @@ def now_text():
     return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+def burst_path(sample):
+    """Where webcam/app.py writes a band sample's burst."""
+    return os.path.join(BURSTS_DIR, os.path.basename(os.path.dirname(sample)), os.path.basename(sample))
+
+
+def loop_path(crop):
+    return crop[:-4] + "_loop.gif"
+
+
+def save_loops(sample, crops):
+    """A looping GIF for each (crop path, cx, cy) of one sample, from its
+    burst; nothing if there's no burst."""
+    m = finder.BAND_NAME.search(sample)
+    strip = cv2.imread(burst_path(sample)) if m else None
+    if strip is None or not crops:
+        return
+    bx, by = int(m.group(1)), int(m.group(2))
+    h = strip.shape[0] // BURST_FRAMES
+    parts = [strip[i * h:(i + 1) * h] for i in range(BURST_FRAMES)]
+    for crop_file, cx, cy in crops:
+        # All frames stacked and reduced together, so they share one palette
+        # (works on the Jetson's old Pillow too). No dithering: its speckle
+        # would look like movement.
+        tall = np.vstack([finder.crop(part, cx - bx, cy - by) for part in parts])
+        tall = Image.fromarray(cv2.cvtColor(tall, cv2.COLOR_BGR2RGB)).convert(
+            "P", palette=Image.ADAPTIVE, colors=LOOP_COLOURS, dither=Image.NONE)
+        n = finder.CROP
+        images = [tall.crop((0, i * n, n, (i + 1) * n)) for i in range(len(parts))]
+        images[0].save(loop_path(crop_file), "GIF", save_all=True, append_images=images[1:],
+                       duration=LOOP_FRAME_MS, loop=0)
+
+
+def prune_loops():
+    """Delete the loops of days past LOOP_KEEP_DAYS (a week of them, so a
+    labeller that was off for a few days still catches up)."""
+    today = datetime.date.today()
+    for n in range(LOOP_KEEP_DAYS, LOOP_KEEP_DAYS + 7):
+        day = (today - datetime.timedelta(days=n)).strftime("%Y-%m-%d")
+        for path in glob.glob(os.path.join(CROPS_DIR, day, "*_loop.gif")):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+
 def taken_at(path):
     """When a sample was taken, from .../YYYY-MM-DD/HHMMSS.jpg, or None."""
     day = os.path.basename(os.path.dirname(path))
@@ -227,8 +291,13 @@ class Scanner:
             if taken is None or taken < self.water.valid_from:
                 continue
             if path not in done:
-                if time.time() - os.path.getmtime(path) < 10:
+                age = time.time() - os.path.getmtime(path)
+                if age < 10:
                     break  # the camera server may still be writing it
+                if (age < BURST_WAIT_S and finder.BAND_NAME.search(path)
+                        and os.path.isdir(os.path.dirname(burst_path(path)))
+                        and not os.path.exists(burst_path(path))):
+                    break  # its burst is still being collected
                 self.process(path, taken, prev)
             prev = (path, taken)
 
@@ -250,6 +319,27 @@ class Scanner:
             c.update(busy=False, changed=True, kite_p=round(p, 4))
         return [c for p, c in kept]
 
+    def search_kites(self, path, frame, found):
+        """The search model's spots for this sample that the rules didn't
+        offer and the model gives at least SEARCH_MIN_P, likeliest first."""
+        self.load_model()
+        try:
+            with open(path[:-4] + ".spots.json") as f:
+                spots = json.load(f)
+        except (OSError, ValueError):
+            return []
+        if self.model is None:
+            return []
+        spots = [(int(cx), int(cy), float(s)) for cx, cy, s in spots
+                 if all(abs(cx - c["x"] - c["w"] // 2) > SEARCH_SAME_PX or abs(cy - c["y"] - c["h"] // 2) > SEARCH_SAME_PX
+                        for c in found)]
+        if not spots:
+            return []
+        ps = self.model.p_kite([finder.crop(frame, cx, cy) for cx, cy, _ in spots])
+        kept = sorted(((p, spot) for p, spot in zip(ps, spots) if p >= SEARCH_MIN_P), key=lambda ps: -ps[0])
+        return [{"x": cx - 2, "y": cy - 2, "w": 4, "h": 4, "area": 16, "score": round(s, 3), "busy": False,
+                 "search": True, "kite_p": round(p, 4)} for p, (cx, cy, s) in kept[:SEARCH_PER_SAMPLE]]
+
     def process(self, path, taken, prev):
         found, frame, before = [], None, None
         if prev is not None and (taken - prev[1]).total_seconds() <= MAX_GAP_S:
@@ -257,6 +347,7 @@ class Scanner:
             if frame is not None and before is not None:
                 found = finder.find(frame, before, self.water)
                 found += self.changed_kites(frame, before, found)
+                found += self.search_kites(path, frame, found)
 
         # A frame can be checked again after the water area changes (delete
         # its row from frames). Skip candidates it already has, so labels stay.
@@ -267,19 +358,25 @@ class Scanner:
                  if all(abs(c["x"] + c["w"] // 2 - kx) > 8 or abs(c["y"] + c["h"] // 2 - ky) > 8
                         for kx, ky in known)]
 
-        rows = []
+        rows, loops = [], []
         day_dir = os.path.join(CROPS_DIR, taken.strftime("%Y-%m-%d"))
         if found:
             os.makedirs(day_dir, exist_ok=True)
         for c in found:
             cx, cy = c["x"] + c["w"] // 2, c["y"] + c["h"] // 2
-            stem = os.path.join(day_dir, "%s_%d_%d" % (taken.strftime("%H%M%S"), cx, cy))
+            stem = os.path.join(day_dir, "%s_%d_%d%s" % (taken.strftime("%H%M%S"), cx, cy,
+                                                          "_search" if c.get("search") else ""))
             cv2.imwrite(stem + ".png", finder.crop(frame, cx, cy))
             cv2.imwrite(stem + "_prev.png", finder.crop(before, cx, cy))
+            loops.append((stem + ".png", cx, cy))
             rows.append((path, prev[0], taken.strftime("%Y-%m-%d %H:%M:%S"), c["x"], c["y"],
                          c["w"], c["h"], c["area"], c["score"], int(c["busy"]),
                          stem + ".png", stem + "_prev.png", 1 if c.get("changed") else None,
-                         c.get("kite_p"), self.model_mtime if c.get("changed") else None))
+                         c.get("kite_p"), self.model_mtime if c.get("kite_p") is not None else None))
+        try:
+            save_loops(path, loops)
+        except Exception:
+            traceback.print_exc()  # the crops still count without their loops
 
         with db_lock, closing(connect()) as conn:
             conn.executemany(
@@ -293,10 +390,14 @@ class Scanner:
 
 def scan_forever():
     scanner = Scanner()
+    pruned = None
     while True:
         try:
             scanner.scan()
             scanner.score()
+            if pruned != datetime.date.today():
+                pruned = datetime.date.today()
+                prune_loops()
         except Exception:
             traceback.print_exc()
         time.sleep(SCAN_EVERY_S)
@@ -390,17 +491,20 @@ def index():
     with closing(connect()) as conn:
         if review:
             todo = conn.execute(
-                "SELECT id, taken, score, busy, kite_p, x, y, w, h FROM candidates WHERE label = ?"
+                "SELECT id, taken, score, busy, kite_p, x, y, w, h, crop FROM candidates WHERE label = ?"
                 " ORDER BY kite_p IS NULL, kite_p DESC, score DESC, taken DESC LIMIT ? OFFSET ?",
                 (NOT_KITE, PAGE_SIZE, page * PAGE_SIZE)).fetchall()
         else:
-            # The ones the model is least sure about first (P nearest 0.5):
-            # their labels teach it the most. Without a model, or for crops
-            # it hasn't scored yet: quiet spots first, newest first.
+            # The model's likely kites first (P >= LIKELY_P): they're few, and
+            # they're what reaches the public page, so a yes or no on each
+            # counts most. Then the ones it's least sure about (P nearest
+            # 0.5), which teach it the most. The confident not-kites, the
+            # bulk, come last. Without a model, or for crops it hasn't
+            # scored yet: quiet spots first, newest first.
             todo = conn.execute(
-                "SELECT id, taken, score, busy, kite_p, changed, x, y, w, h FROM candidates WHERE label IS NULL"
-                " ORDER BY kite_p IS NULL, ABS(kite_p - 0.5), busy, taken DESC, score DESC LIMIT ?",
-                (PAGE_SIZE,)).fetchall()
+                "SELECT id, taken, score, busy, kite_p, changed, x, y, w, h, crop FROM candidates WHERE label IS NULL"
+                " ORDER BY kite_p IS NULL, kite_p < ?, ABS(kite_p - 0.5), busy, taken DESC, score DESC LIMIT ?",
+                (LIKELY_P, PAGE_SIZE)).fetchall()
         counts = {row[0]: row[1] for row in conn.execute(
             "SELECT IFNULL(label, -1), COUNT(*) FROM candidates GROUP BY label")}
         days = conn.execute(
@@ -409,6 +513,10 @@ def index():
         frames = conn.execute("SELECT COUNT(*), MAX(taken) FROM frames").fetchone()
     more = review and len(todo) == PAGE_SIZE
     todo = [dict(c, cx=c["x"] + c["w"] // 2, cy=c["y"] + c["h"] // 2) for c in todo]
+    for c in todo:
+        crop_file = c.get("crop") or ""
+        c["loop"] = bool(crop_file) and os.path.exists(loop_path(crop_file))
+        c["search"] = crop_file.endswith("_search.png")
     # A 10% and a 90% are equally unsure, so a page mixes the two. Shown with
     # the model's likely kites first, the real kites to tap sit together.
     if not review:
@@ -430,6 +538,14 @@ def crop_image(cid):
     if not os.path.exists(path):
         abort(404)
     return send_file(path, mimetype="image/png", max_age=86400)
+
+
+@app.route("/loop/<int:cid>.gif")
+def loop_image(cid):
+    path = loop_path(candidate(cid)["crop"])
+    if not os.path.exists(path):
+        abort(404)
+    return send_file(path, mimetype="image/gif", max_age=86400)
 
 
 @app.route("/context/<int:cid>.jpg")
