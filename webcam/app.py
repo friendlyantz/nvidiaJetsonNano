@@ -1041,6 +1041,49 @@ def preview_image():
     ok, jpeg = cv2.imencode(".jpg", view, [cv2.IMWRITE_JPEG_QUALITY, 90])
     return Response(jpeg.tobytes(), mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
 
+# LAN only: the whole sensor picture, for aiming and focusing the camera
+# (after a lens change). /full refreshes it about once a second with a
+# centre cross; /full.jpg?w=N scales it to N px wide (default full size).
+FULL_PAGE = """<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Full frame</title>
+<style>body{margin:0;background:#000;color:#ccc;font:14px sans-serif}#w{position:relative}
+img{width:100%;display:block}.h,.v{position:absolute;background:rgba(255,60,60,.7)}
+.h{left:0;right:0;top:50%;height:1px}.v{top:0;bottom:0;left:50%;width:1px}p{margin:6px 8px}
+a{color:#9cf}</style></head><body><div id="w"><img id="f" alt="full frame"><div class="h"></div>
+<div class="v"></div></div><p><span id="s">loading</span> &middot; <a id="z" href="#">full size</a></p>
+<script>
+var img = document.getElementById("f"), s = document.getElementById("s"), w = 1632;
+document.getElementById("z").onclick = function (e) {
+  e.preventDefault(); w = w ? 0 : 1632; this.textContent = w ? "full size" : "half size"; };
+function next() {
+  var n = new Image();
+  n.onload = function () { img.src = n.src; s.textContent = new Date().toLocaleTimeString(); setTimeout(next, 1000); };
+  n.onerror = function () { s.textContent = "no picture (camera asleep?)"; setTimeout(next, 3000); };
+  n.src = "/full.jpg?w=" + w + "&t=" + Date.now();
+}
+next();
+</script></body></html>"""
+
+@app.route("/full")
+def full_page():
+    if not from_lan():
+        abort(403)
+    return Response(FULL_PAGE, mimetype="text/html", headers={"Cache-Control": "no-store"})
+
+@app.route("/full.jpg")
+def full_image():
+    if not from_lan():
+        abort(403)
+    frames = latest_frames
+    if frames is None:
+        abort(503)
+    raw = frames[0]
+    w = request.args.get("w", type=int)
+    if w and 0 < w < raw.shape[1]:
+        raw = cv2.resize(raw, (w, raw.shape[0] * w // raw.shape[1]), interpolation=cv2.INTER_AREA)
+    ok, jpeg = cv2.imencode(".jpg", raw, [cv2.IMWRITE_JPEG_QUALITY, 90])
+    return Response(jpeg.tobytes(), mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
+
 @app.route("/preview.json")
 def preview_status():
     if not from_lan():
