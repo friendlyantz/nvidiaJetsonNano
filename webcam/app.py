@@ -131,6 +131,16 @@ LIVE_CHECK_S = 0.5
 # before 10 Dec 2026. Without the engine file it runs on the rules alone too.
 LIVE_SEARCH = True
 PUBLIC_KITE_BOXES = True
+# Learning mode, for the days after the view changes (a new lens) until the
+# models are retrained for it: "learning": true in config.json. Detection,
+# recording and the labelling queue go on, but nothing goes public: no
+# boxes on the public view, no clips, and tracks are logged with kite_p
+# NULL, so the alerts, Bora and the public kite strip (which only count
+# kite_p >= 0.7) leave them out, also after learning mode ends. Each
+# sighting's P stays in the path, for checking the model later. Read every
+# LEARNING_CHECK_S, so switching needs no restart.
+LEARNING_CHECK_S = 30
+learning_cache = {"read": 0.0, "on": False}
 # Auto-exposure takes about a minute to settle after the camera starts.
 # Comparing against a washed-out frame from then makes everything look new.
 LIVE_SETTLE_S = 60
@@ -186,9 +196,9 @@ camera_days = {}  # "YYYY-MM-DD": (first light, dusk)
 # [time, x, y, w, h, score, p] in full-sensor pixels, p being the model's
 # P(kite) for that sighting (absent without a model); kite_p is the track's
 # average, and tracks under finder.KITE_P are what the model turned down
-# (boats and the like), kept for checking it. Tracks from before the model
-# have kite_p NULL. area is the water.json valid_from the coordinates belong
-# to. A few KB per track.
+# (boats and the like), kept for checking it. Tracks from before the model,
+# or logged in learning mode, have kite_p NULL. area is the water.json
+# valid_from the coordinates belong to. A few KB per track.
 TRACKS_DB = os.environ.get("KITECAM_TRACKS_DB", "/srv/kitecam/data/tracks.db")
 # Tracks the model gives less than this aren't logged. The live finder (what
 # changed) makes about 90 tracks a minute, 98% of them under 0.2: glare,
@@ -406,12 +416,13 @@ def detectKites():
                 if track["hits"] < 2 or (p is not None and p < LOG_MIN_P):
                     continue
                 clip = None
-                if (track["hits"] >= CLIP_MIN_HITS and track["path"][-1][0] - track["path"][0][0] >= CLIP_MIN_S
+                learn = learning()
+                if (not learn and track["hits"] >= CLIP_MIN_HITS and track["path"][-1][0] - track["path"][0][0] >= CLIP_MIN_S
                         and finder.is_kite(track, CLIP_MIN_P) and path_in_view(track)
                         and finder.moved(track["path"]) >= finder.MIN_MOVE_PX  # not a mast
                         and not same_kite_clipped(chains, track)):
                     clip = save_clip(track, list(views))
-                log_track(db, track, clip, detector.water)
+                log_track(db, track, clip, detector.water, learn)
         except Exception:
             traceback.print_exc()
             stop_requested.wait(60)  # retry, without flooding the log
@@ -434,12 +445,13 @@ def same_kite_clipped(chains, track):
     chains.append(end + [last[0]])
     return False
 
-def log_track(db, track, clip, water):
+def log_track(db, track, clip, water, learn=False):
+    """learn: in learning mode, kite_p is left NULL (see LEARNING_CHECK_S)."""
     path = [[round(p[0], 1)] + [int(v) for v in p[1:5]] + [round(v, 2) for v in p[5:]] for p in track["path"]]
     db.execute("INSERT INTO tracks (started, ended, hits, area, clip, path, kite_p)"
                " VALUES (?, ?, ?, ?, ?, ?, ?)",
                (path[0][0], path[-1][0], track["hits"], water.valid_from.strftime("%Y-%m-%d %H:%M:%S"),
-                clip, json.dumps(path), finder.track_p(track)))
+                clip, json.dumps(path), None if learn else finder.track_p(track)))
     db.commit()
 
 def load_clips():
@@ -587,10 +599,27 @@ def draw_kites(view, kites):
         if k.get("p") is not None:
             draw_label(view, percent(k["p"]), x - pad, tag_y, KITE_BGR)
 
+def learning():
+    """True in learning mode (see LEARNING_CHECK_S). An unreadable config
+    keeps the last answer."""
+    now = time.time()
+    if now - learning_cache["read"] >= LEARNING_CHECK_S:
+        learning_cache["read"] = now
+        try:
+            with open(CONFIG_PATH) as f:
+                on = bool(json.load(f).get("learning"))
+        except (OSError, ValueError, AttributeError):
+            on = learning_cache["on"]
+        if on != learning_cache["on"]:
+            print("learning mode on: nothing goes public" if on else "learning mode off", flush=True)
+        learning_cache["on"] = on
+    return learning_cache["on"]
+
 def public_boxes(state):
     """The kites to box on the public view: none while detection isn't
-    running, so a stalled detector never leaves a stale box behind."""
-    if not PUBLIC_KITE_BOXES or time.time() - state["checked"] >= 5:
+    running, so a stalled detector never leaves a stale box behind, and
+    none in learning mode."""
+    if not PUBLIC_KITE_BOXES or time.time() - state["checked"] >= 5 or learning():
         return []
     return [k for k in state["kites"] if box_in_view(k)]
 
