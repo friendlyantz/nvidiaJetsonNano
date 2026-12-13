@@ -253,7 +253,7 @@ LIVE_MAX_LONG = px(15)
 # and kites look bigger (16-32 px long for 16% of the pier kites labelled by
 # 7 Dec, first view), so blobs there may be up to px(30) long. The x is the
 # shore zone's from_x in water.json.
-LIVE_NEAR = (2254, px(30))
+LIVE_NEAR = (2304, px(30))
 # Leave out what stood out before, then join pixels into blobs (candidates'
 # split). Without it, 42% of the left-side kites added by hand on /add had
 # merged with the far shore, the breakwater, masts or palm fronds into one

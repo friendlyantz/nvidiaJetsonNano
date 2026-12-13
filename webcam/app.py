@@ -83,14 +83,17 @@ LEVEL = (cv2.getRotationMatrix2D((CAPTURE_W / 2.0, CAPTURE_H / 2.0), ROTATE_DEG,
 # overlays off the water. The narrower lens shows it 2.34x as big as the
 # first one did, so it's shrunk to PUBLIC_W x PUBLIC_H (PUBLIC_SCALE):
 # about the old view's span, size and bytes. Redo after moving the camera.
-CROP_H = slice(933, 1744)
-CROP_W = slice(180, 3202)
+# Re-aimed at 14:47 on 13 Dec: the picture moved 50 px right and 165 px up,
+# so the crop moved up with it, but only as far as the black corner top
+# right allows (its top right corner must have picture).
+CROP_H = slice(782, 1593)
+CROP_W = slice(175, 3197)
 PUBLIC_W, PUBLIC_H = 1360, 365
 PUBLIC_SCALE = PUBLIC_W / float(CROP_W.stop - CROP_W.start)
 # Blurred in the public view (levelled-frame x0, y0, x1, y1): right of the
 # chimneys, below the roofline, where the neighbour's terrace heaters and
 # building are. The beach and water above it stay sharp.
-PRIVATE = [(3050, 1357, 3202, 1744)]
+PRIVATE = [(3095, 1176, 3197, 1593)]
 
 # Clean frames (no overlays) for the labelling service, once a minute. They
 # stay on the Jetson: not public and not in git. Only a band around the water
