@@ -62,7 +62,9 @@ CHANGED_PER_SAMPLE = 10
 # learn from here. Their crops end in _search.png.
 SEARCH_MIN_P = 0.1
 SEARCH_PER_SAMPLE = 4
-SEARCH_SAME_PX = 12
+SEARCH_SAME_PX = finder.px(12)
+# Candidates closer than this are the same spot (pixels scale with the lens, finder.px).
+SAME_PX = finder.px(8)
 # The seconds after each sample (webcam/app.py BURSTS_DIR): each crop gets a
 # short loop, CROP_loop.gif, so the page shows what moves. A sample waits up
 # to BURST_WAIT_S for its burst, then goes ahead without loops.
@@ -80,8 +82,8 @@ LIKELY_P = 0.7    # crops the model calls kites at this P or more come first in 
 # kite gets (its real size isn't known), and how close a click must be to a
 # candidate the finder already has to relabel that one instead.
 ADD_SAMPLES = 30
-ADD_BOX = 4
-ADD_SNAP_PX = 6
+ADD_BOX = finder.px(4)
+ADD_SNAP_PX = finder.px(6)
 # The labelling page's "where" view: this many pixels square around a
 # candidate, enough to re-centre on a kite anywhere in its crop.
 AROUND = 160
@@ -307,8 +309,8 @@ class Scanner:
         self.load_model()
         if self.model is None:
             return []
-        near = lambda a, b: (abs(a["x"] + a["w"] // 2 - b["x"] - b["w"] // 2) <= 8
-                             and abs(a["y"] + a["h"] // 2 - b["y"] - b["h"] // 2) <= 8)
+        near = lambda a, b: (abs(a["x"] + a["w"] // 2 - b["x"] - b["w"] // 2) <= SAME_PX
+                             and abs(a["y"] + a["h"] // 2 - b["y"] - b["h"] // 2) <= SAME_PX)
         cands = [c for c in finder.find_changed(frame, before, self.water) if not any(near(c, f) for f in found)]
         if not cands:
             return []
@@ -355,7 +357,7 @@ class Scanner:
             known = [(r[0] + r[2] // 2, r[1] + r[3] // 2) for r in conn.execute(
                 "SELECT x, y, w, h FROM candidates WHERE frame = ?", (path,))]
         found = [c for c in found
-                 if all(abs(c["x"] + c["w"] // 2 - kx) > 8 or abs(c["y"] + c["h"] // 2 - ky) > 8
+                 if all(abs(c["x"] + c["w"] // 2 - kx) > SAME_PX or abs(c["y"] + c["h"] // 2 - ky) > SAME_PX
                         for kx, ky in known)]
 
         rows, loops = [], []

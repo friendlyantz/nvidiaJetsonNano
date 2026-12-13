@@ -61,22 +61,36 @@ flip=0
 # white, and in the morning most of the water too). This shifts its target
 # down, in stops (-2..2). The room is lit by the same daylight, so a fixed
 # offset holds through the day. JetPack 4.4 has no aeregion to meter the bay.
-EXPOSURE_EV = -2
+# -1 since the narrower lens (13 Dec 2026): the window frame is a smaller part
+# of its picture, and at -2 the water came out at about half its old level.
+EXPOSURE_EV = -1
 GSTREAMER_PIPELINE = ('nvarguscamerasrc sensor-mode=0 exposurecompensation=%s ! video/x-raw(memory:NVMM), width=%d, height=%d, format=(string)NV12, framerate=2/1 ! nvvidconv flip-method=%d ! video/x-raw, format=(string)BGRx ! videoconvert ! video/x-raw, format=(string)BGR ! appsink wait-on-eos=false max-buffers=1 drop=True'
     % (EXPOSURE_EV, CAPTURE_W, CAPTURE_H, flip))
+# The narrower lens fitted on 13 Dec 2026 sits turned ROTATE_DEG clockwise
+# (the far shore slopes down to the right). Each frame is turned back about
+# the sensor's centre before anything else sees it, so the water area, the
+# samples, the video and both views are level; the corners it turns in from
+# outside the sensor are black. ~160 ms a frame on the CPU. 0 once the
+# camera itself is level.
+ROTATE_DEG = 16.9
+LEVEL = (cv2.getRotationMatrix2D((CAPTURE_W / 2.0, CAPTURE_H / 2.0), ROTATE_DEG, 1.0)
+         if ROTATE_DEG else None)
 
-# Public view in full-sensor pixels (1360x365): the bay as seen through the
-# window, from just left of the pier's end, past the chimneys, to where the
-# neighbour's balcony slab starts on the right (nothing of the balcony
-# shows). The bottom stops above the neighbour's rooftop terrace (people sit
-# there); the extra sky at the top keeps the text overlays off the water.
-# Redo after moving the camera.
-CROP_H = slice(960, 1325)
-CROP_W = slice(520, 1880)
-# Blurred in the public view (full-sensor x0, y0, x1, y1): right of the
+# Public view, in pixels of the levelled frame: the bay as seen through the
+# window, from just left of the pier's end, past the chimneys, to the right
+# edge of the picture. The bottom stops above the neighbour's rooftop
+# terrace (people sit there); the extra sky at the top keeps the text
+# overlays off the water. The narrower lens shows it 2.34x as big as the
+# first one did, so it's shrunk to PUBLIC_W x PUBLIC_H (PUBLIC_SCALE):
+# about the old view's span, size and bytes. Redo after moving the camera.
+CROP_H = slice(933, 1744)
+CROP_W = slice(180, 3202)
+PUBLIC_W, PUBLIC_H = 1360, 365
+PUBLIC_SCALE = PUBLIC_W / float(CROP_W.stop - CROP_W.start)
+# Blurred in the public view (levelled-frame x0, y0, x1, y1): right of the
 # chimneys, below the roofline, where the neighbour's terrace heaters and
 # building are. The beach and water above it stay sharp.
-PRIVATE = [(1750, 1160, 1880, 1325)]
+PRIVATE = [(3050, 1357, 3202, 1744)]
 
 # Clean frames (no overlays) for the labelling service, once a minute. They
 # stay on the Jetson: not public and not in git. Only a band around the water
@@ -179,7 +193,7 @@ CLIP_PRUNE_EVERY_S = 600
 # CLIP_CHAIN_S and CLIP_CHAIN_PX of where a clipped track ended counts as
 # the same kite, and gets no clip of its own within CLIP_SAME_KITE_S.
 CLIP_CHAIN_S = 30
-CLIP_CHAIN_PX = 200
+CLIP_CHAIN_PX = finder.px(200)
 CLIP_SAME_KITE_S = 180
 RECENT_SHOWN = 3
 clips_lock = threading.Lock()
@@ -261,7 +275,7 @@ def sleeping_view():
     if latest_view is not None:
         view = (latest_view * 0.4).astype(np.uint8)
     else:
-        view = np.zeros((CROP_H.stop - CROP_H.start, CROP_W.stop - CROP_W.start, 3), np.uint8)
+        view = np.zeros((PUBLIC_H, PUBLIC_W, 3), np.uint8)
     wake = sun.next_light(CONFIG_PATH, sun.CAMERA_ELEVATION)
     text = "Camera sleeping until " + (datetime.datetime.fromtimestamp(wake).strftime("%H:%M") if wake else "first light")
     fnt = cv2.FONT_HERSHEY_DUPLEX
@@ -303,6 +317,7 @@ def cameraLoop(video_capture):
         return_key, raw = video_capture.read()
         if not return_key:
             break
+        raw = level(raw)
         frames += 1
         if camera_started is None:
             camera_started = time.time()
@@ -497,10 +512,9 @@ def save_clip(track, views):
         return None
     # One fixed window around the path while these frames were taken, so
     # the kite moves across it. A long track can range wider than a window.
-    ox, oy = CROP_W.start, CROP_H.start
     shown = [p for p in path if frames[0][0] - 1.5 <= p[0] <= frames[-1][0] + 1.5] or path
-    xs = [p[1] - ox for p in shown] + [p[1] + p[3] - ox for p in shown]
-    ys = [p[2] - oy for p in shown] + [p[2] + p[4] - oy for p in shown]
+    corners = [to_view(p[1], p[2]) for p in shown] + [to_view(p[1] + p[3], p[2] + p[4]) for p in shown]
+    xs, ys = [c[0] for c in corners], [c[1] for c in corners]
     view_h, view_w = frames[0][1].shape[:2]
     w = min(max(max(xs) - min(xs) + 80, 200), 400, view_w)
     h = min(max(max(ys) - min(ys) + 60, 120), 200, view_h)
@@ -517,8 +531,8 @@ def save_clip(track, views):
         im.putpalette(im.getpalette()[:3 * marker] + [0, 255, 0])
         p = min(path, key=lambda p: abs(p[0] - t))
         if abs(p[0] - t) <= 1.5:
-            x, y = p[1] - ox - x0, p[2] - oy - y0
-            ImageDraw.Draw(im).rectangle([x - 6, y - 6, x + p[3] + 6, y + p[4] + 6], outline=marker)
+            (x, y), (x1, y1) = to_view(p[1], p[2]), to_view(p[1] + p[3], p[2] + p[4])
+            ImageDraw.Draw(im).rectangle([x - x0 - 6, y - y0 - 6, x1 - x0 + 6, y1 - y0 + 6], outline=marker)
         images.append(im)
 
     started = datetime.datetime.fromtimestamp(path[0][0])
@@ -579,23 +593,27 @@ def in_view(x, y):
 def box_in_view(k):
     return in_view(k["x"] + k["w"] / 2.0, k["y"] + k["h"] / 2.0)
 
+def to_view(x, y):
+    """Levelled-frame (x, y) in public view pixels."""
+    return int(round((x - CROP_W.start) * PUBLIC_SCALE)), int(round((y - CROP_H.start) * PUBLIC_SCALE))
+
 def path_in_view(track):
     """At least half of a track's sightings are in the public view."""
     return 2 * sum(in_view(p[1] + p[3] / 2.0, p[2] + p[4] / 2.0) for p in track["path"]) >= len(track["path"])
 
-# Detector results are in full-sensor pixels; the view starts at the crop.
+# Detector results are in levelled-frame pixels; to_view maps them into the view.
 # Each kite is labelled with the model's confidence, just "NN%" (the box
 # says it's a kite; no label without a model), on the public view and
 # /preview alike.
 def draw_kites(view, kites):
-    ox, oy, pad = CROP_W.start, CROP_H.start, 8
+    pad = 8
     for k in kites:
         if not box_in_view(k):
             continue
-        x, y = int(k["x"]) - ox, int(k["y"]) - oy
-        draw_corners(view, x - pad, y - pad, x + k["w"] + pad, y + k["h"] + pad, KITE_BGR)
+        (x, y), (x1, y1) = to_view(k["x"], k["y"]), to_view(k["x"] + k["w"], k["y"] + k["h"])
+        draw_corners(view, x - pad, y - pad, x1 + pad, y1 + pad, KITE_BGR)
         # The tag above the box, or below it when the box is at the top edge.
-        tag_y = y - pad - 3 if y - pad - 3 >= 18 else y + k["h"] + pad + 21
+        tag_y = y - pad - 3 if y - pad - 3 >= 18 else y1 + pad + 21
         if k.get("p") is not None:
             draw_label(view, percent(k["p"]), x - pad, tag_y, KITE_BGR)
 
@@ -637,25 +655,27 @@ def publish_boxed(state):
 
 def draw_live(view, state):
     # Preview extras: the search area and the maybes, then the kites.
-    ox, oy, pad = CROP_W.start, CROP_H.start, 10
+    ox, oy, s, pad = CROP_W.start, CROP_H.start, PUBLIC_SCALE, 10
+    in_px = lambda pts: ((pts - [ox, oy]) * s).round().astype(np.int32)
     if state["area"] is not None:
-        cv2.polylines(view, [(state["area"] - [ox, oy]).astype(np.int32)], True, (60, 60, 255), 1)
+        cv2.polylines(view, [in_px(state["area"])], True, (60, 60, 255), 1)
         # Zone boundaries as dashed lines across the area, names at the top.
-        top, bottom = int(state["area"][:, 1].min()) - oy, int(state["area"][:, 1].max()) - oy
+        top, bottom = to_view(0, state["area"][:, 1].min())[1], to_view(0, state["area"][:, 1].max())[1]
         for z in state.get("zones", []):
-            x = int(z["from_x"]) - ox
+            x = to_view(z["from_x"], 0)[0]
             if 0 < x < view.shape[1]:
                 for y in range(top, bottom, 8):
                     cv2.line(view, (x, y), (x, min(y + 4, bottom)), (255, 200, 0), 1)
-            label_x = max(int(z["from_x"]) - ox, 0) + 4
+            label_x = max(x, 0) + 4
             if label_x < view.shape[1] - 40:
                 cv2.putText(view, z["name"], (label_x, top - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 200, 0), 1)
         # Named areas (west beach, the kiddie pool) may overlap the zones. The
         # kiddie pool is the rest of the water: just its name, no outline.
         for a in state.get("areas", []):
-            pts = (a["polygon"] - [ox, oy]).astype(np.int32)
+            pts = in_px(a["polygon"])
             if "label" in a:
-                at = (a["label"][0] - ox + 4, a["label"][1] - oy + 5)
+                lx, ly = to_view(a["label"][0], a["label"][1])
+                at = (lx + 4, ly + 5)
             else:
                 cv2.polylines(view, [pts], True, (233, 133, 144), 1, cv2.LINE_AA)
                 at = (int(pts[:, 0].min()) + 4, int(pts[:, 1].max()) + 14)
@@ -665,21 +685,31 @@ def draw_live(view, state):
     for k in state["maybe"]:
         if not box_in_view(k):
             continue
-        x, y = int(k["x"]) - ox, int(k["y"]) - oy
-        cv2.rectangle(view, (x - pad, y - pad), (x + k["w"] + pad, y + k["h"] + pad), (0, 215, 255), 1)
+        (x, y), (x1, y1) = to_view(k["x"], k["y"]), to_view(k["x"] + k["w"], k["y"] + k["h"])
+        cv2.rectangle(view, (x - pad, y - pad), (x1 + pad, y1 + pad), (0, 215, 255), 1)
         if k.get("p") is not None:
-            draw_label(view, percent(k["p"]), x - pad, y + k["h"] + pad + 18, (0, 215, 255))
+            draw_label(view, percent(k["p"]), x - pad, y1 + pad + 18, (0, 215, 255))
     draw_kites(view, state["kites"])
 
+def level(raw):
+    """The camera frame turned level (ROTATE_DEG), same size."""
+    if LEVEL is None:
+        return raw
+    return cv2.warpAffine(raw, LEVEL, (raw.shape[1], raw.shape[0]), flags=cv2.INTER_LINEAR)
+
 def crop(frame):
-    # Copy so the text drawn on the public view never touches the raw frame.
+    # A new image, so the text drawn on the public view never touches the raw frame.
     view = frame[CROP_H, CROP_W].copy()
     for x0, y0, x1, y1 in PRIVATE:
         x0, x1 = max(x0, CROP_W.start) - CROP_W.start, min(x1, CROP_W.stop) - CROP_W.start
         y0, y1 = max(y0, CROP_H.start) - CROP_H.start, min(y1, CROP_H.stop) - CROP_H.start
         if x1 > x0 and y1 > y0:
-            # Heavy enough that nobody is recognisable, even standing up.
-            view[y0:y1, x0:x1] = cv2.blur(view[y0:y1, x0:x1], (45, 45))
+            # Heavy enough that nobody is recognisable, even standing up
+            # (45 px at the public view's scale).
+            k = int(round(45 / PUBLIC_SCALE))
+            view[y0:y1, x0:x1] = cv2.blur(view[y0:y1, x0:x1], (k, k))
+    if view.shape[:2] != (PUBLIC_H, PUBLIC_W):
+        view = cv2.resize(view, (PUBLIC_W, PUBLIC_H), interpolation=cv2.INTER_AREA)
     return view
 
 def save_sample(raw):

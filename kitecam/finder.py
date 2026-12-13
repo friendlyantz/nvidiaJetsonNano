@@ -16,21 +16,42 @@ import numpy as np
 
 FRAME_W, FRAME_H = 3264, 2464
 
+# How big things look: pixels for each pixel of the first view (a wide lens,
+# to 13 Dec 2026), which the sizes, distances and speeds below were tuned
+# on. The narrower lens fitted on 13 Dec 2026 shows the bay 2.34x as big
+# (measured from landmarks), so they're scaled by px(); crops stay CROP.
+# Sensor noise doesn't grow with the lens, so the smallest sizes scale too.
+VIEW_SCALE = 2.34
+
+
+def px(n):
+    """n pixels of the first view, in this view's pixels."""
+    return int(round(n * VIEW_SCALE))
+
+
+def px_area(n):
+    return int(round(n * VIEW_SCALE ** 2))
+
+
+def px_odd(n):
+    """An odd kernel size, for filters that need one."""
+    return px(n) | 1
+
 # Window for the local water colour. Kites are much smaller, so the median
 # shows the water around them, not the kite.
-MEDIAN_K = 21
+MEDIAN_K = px_odd(21)
 # How far a pixel must stand out from the water around it. Colour counts in
 # any direction; brightness only when darker, because whitecaps, glints and
 # white sails are brighter than the water and kites are colourful or dark.
 COLOUR_T = 12
 DARK_T = 22
 # A kite is at least 2x2 pixels; hairlines are masts and palm-frond edges.
-MIN_AREA, MIN_SIDE, MAX_AREA, MAX_SIDE = 4, 2, 600, 50
+MIN_AREA, MIN_SIDE, MAX_AREA, MAX_SIDE = px_area(4), px(2), px_area(600), px(50)
 MAX_PER_FRAME = 30
 CROP = 64
 # Spots that keep turning up in the same place (swaying palms, the pier,
 # marina masts) are marked busy. Kites move on, so they rarely trip this.
-BUSY_CELL = 24
+BUSY_CELL = px(24)
 BUSY_DECAY = 0.95
 BUSY_LEVEL = 3.0
 
@@ -82,7 +103,7 @@ class Water:
         mask = np.zeros((self.y1 - self.y0, self.x1 - self.x0), np.uint8)
         cv2.fillPoly(mask, [poly - [self.x0, self.y0]], 255)
         # Stay a few pixels off the shoreline.
-        self.inside = cv2.erode(mask, np.ones((5, 5), np.uint8)) > 0
+        self.inside = cv2.erode(mask, np.ones((px_odd(5),) * 2, np.uint8)) > 0
         # Recent candidates per cell, fading each frame. Starts empty after a
         # restart, so the first few minutes mark nothing as busy.
         self.heat = np.zeros((mask.shape[0] // BUSY_CELL + 1, mask.shape[1] // BUSY_CELL + 1),
@@ -115,7 +136,7 @@ def standout(region):
 
 def was_there(standout_map):
     """Where something stood out, widened a little for camera shake."""
-    return cv2.dilate((standout_map >= 1).astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+    return cv2.dilate((standout_map >= 1).astype(np.uint8), np.ones((px_odd(9),) * 2, np.uint8)) > 0
 
 
 def find(frame, prev, water):
@@ -144,7 +165,7 @@ def candidates(now, before, water, max_side=MAX_SIDE, split=False, near=None):
         hits &= ~before
     hits = hits.astype(np.uint8)
     # Join the parts of one kite (e.g. yellow and black panels) into one blob.
-    hits = cv2.morphologyEx(hits, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    hits = cv2.morphologyEx(hits, cv2.MORPH_CLOSE, np.ones((px_odd(5),) * 2, np.uint8))
 
     n, labels, stats, _ = cv2.connectedComponentsWithStats(hits)
     found = []
@@ -169,7 +190,7 @@ def candidates(now, before, water, max_side=MAX_SIDE, split=False, near=None):
 # standout) now with the range of detail around it before: the static
 # skyline cancels out, a kite in front of it doesn't, whether it's darker,
 # brighter (white kites) or coloured.
-SHAKE_PX = 5  # a static edge that shifts this much with camera shake doesn't count
+SHAKE_PX = px(5)  # a static edge that shifts this much with camera shake doesn't count
 
 
 def detail(region):
@@ -199,7 +220,7 @@ def changed_candidates(now, before, water, max_side=MAX_SIDE, limit=MAX_PER_FRAM
     ch = changed(now, before)
     out_now = stands_out_any(now)
     hits = ((ch >= 1) & water.inside).astype(np.uint8)
-    hits = cv2.morphologyEx(hits, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    hits = cv2.morphologyEx(hits, cv2.MORPH_CLOSE, np.ones((px_odd(3),) * 2, np.uint8))
     n, labels, stats, _ = cv2.connectedComponentsWithStats(hits)
     found = []
     for i in range(1, n):
@@ -224,14 +245,15 @@ def find_changed(frame, prev, water, max_side=None, limit=200):
 
 # The live rule: what a candidate needs before the model looks at it. How
 # much it stands out (score), its size in pixels (area) and its longer side.
-LIVE_MIN_SCORE, LIVE_MIN_AREA, LIVE_MIN_LONG = 1.0, 3, 2
+LIVE_MIN_SCORE, LIVE_MIN_AREA, LIVE_MIN_LONG = 1.0, px_area(3), px(2)
 # No kite seen so far is longer than about 10 px; longer blobs are shimmer
 # along the far shore, which the model mistakes for kites.
-LIVE_MAX_LONG = 15
-# Left of x 1410 (the pier and middle zones) the water is nearer and kites
-# look bigger (16-32 px long for 16% of the pier kites labelled by 7 Dec),
-# so blobs there may be up to 30 px long.
-LIVE_NEAR = (1410, 30)
+LIVE_MAX_LONG = px(15)
+# Left of the shore zone (the pier and middle zones) the water is nearer
+# and kites look bigger (16-32 px long for 16% of the pier kites labelled by
+# 7 Dec, first view), so blobs there may be up to px(30) long. The x is the
+# shore zone's from_x in water.json.
+LIVE_NEAR = (2254, px(30))
 # Leave out what stood out before, then join pixels into blobs (candidates'
 # split). Without it, 42% of the left-side kites added by hand on /add had
 # merged with the far shore, the breakwater, masts or palm fronds into one
@@ -277,9 +299,9 @@ HISTORY_EVERY_S = 3
 # The tracker isn't the main limit on "kites at once": the finder sees no
 # kite at all in about half the checks, and rarely more than 2 at a time.
 TRACK_KEEP_S = 8
-TRACK_GROW_PX_S = 5
+TRACK_GROW_PX_S = px(5)
 TRACK_SPEED_S = 4
-TRACK_MAX_SPEED = 15
+TRACK_MAX_SPEED = px(15)
 # Unseen longer than this, a track counts as having had a gap.
 TRACK_GAP_S = 2.5
 # A confirmed kite keeps its box while it was seen this recently. In
@@ -287,7 +309,7 @@ TRACK_GAP_S = 2.5
 # (it was "in the last two checks" at one a second).
 BOX_KEEP_S = 1.5
 # A search model spot this close to a rules candidate is that candidate.
-SEARCH_SAME_PX = 12
+SEARCH_SAME_PX = px(12)
 
 
 class LiveDetector:
@@ -355,7 +377,7 @@ class LiveDetector:
     """
 
     def __init__(self, water_path, min_score=LIVE_MIN_SCORE, compare_s=15, min_area=LIVE_MIN_AREA,
-                 min_long=LIVE_MIN_LONG, max_long=LIVE_MAX_LONG, match_px=40, model_path=None,
+                 min_long=LIVE_MIN_LONG, max_long=LIVE_MAX_LONG, match_px=px(40), model_path=None,
                  method=LIVE_METHOD, keep_s=TRACK_KEEP_S, grow_px_s=TRACK_GROW_PX_S, max_speed=TRACK_MAX_SPEED,
                  split=LIVE_SPLIT, near=LIVE_NEAR, search=None):
         self.water_path = water_path
@@ -615,7 +637,7 @@ def areas_of(x, y, areas):
 # skyline, two unclear) and kept both slow kites checked (13 and 21 px).
 # Tracks that hop between neighbouring masts (14-22 px) get through;
 # labelling them is the fix for those. Live boxes don't wait for this.
-MIN_MOVE_PX = 10
+MIN_MOVE_PX = px(10)
 
 
 def moved(path):
