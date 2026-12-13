@@ -19,7 +19,7 @@ FRAME_W, FRAME_H = 3264, 2464
 # How big things look: pixels for each pixel of the first view (a wide lens,
 # to 13 Dec 2026), which the sizes, distances and speeds below were tuned
 # on. The narrower lens fitted on 13 Dec 2026 shows the bay 2.34x as big
-# (measured from landmarks), so they're scaled by px(); crops stay CROP.
+# (measured from landmarks), so they're scaled by px(), crops too (CUT).
 # Sensor noise doesn't grow with the lens, so the smallest sizes scale too.
 VIEW_SCALE = 2.34
 
@@ -48,7 +48,14 @@ DARK_T = 22
 # A kite is at least 2x2 pixels; hairlines are masts and palm-frond edges.
 MIN_AREA, MIN_SIDE, MAX_AREA, MAX_SIDE = px_area(4), px(2), px_area(600), px(50)
 MAX_PER_FRAME = 30
+# The model looks at CROP x CROP pixels. The square cut around a candidate
+# (saved, shown for labelling) is CUT wide: CROP pixels of the first view,
+# about the kite and some water around it. prep() shrinks it to CROP, so
+# the model sees things at the size it learnt them, and crops saved
+# before 13 Dec 2026 (CROP wide) still train alongside. A CUT of only
+# CROP pixels on the narrower lens was filled by a flag.
 CROP = 64
+CUT = px(CROP)
 # Spots that keep turning up in the same place (swaying palms, the pier,
 # marina masts) are marked busy. Kites move on, so they rarely trip this.
 BUSY_CELL = px(24)
@@ -551,11 +558,12 @@ KITE_P = 0.5
 
 
 def prep(crops):
-    """The model's input from CROP x CROP uint8 BGR crops: float32 NCHW, each
-    crop minus its own median colour (the water), so the model sees what
-    stands out rather than the day's light or colour cast. Training uses this
-    same function."""
-    x = np.asarray(crops, np.float32)
+    """The model's input from square uint8 BGR crops (CUT, or CROP for older
+    ones): each shrunk to CROP x CROP, then float32 NCHW, each crop minus its
+    own median colour (the water), so the model sees what stands out rather
+    than the day's light or colour cast. Training uses this same function."""
+    x = np.asarray([c if c.shape[0] == CROP else cv2.resize(c, (CROP, CROP), interpolation=cv2.INTER_AREA)
+                    for c in crops], np.float32)
     x -= np.median(x.reshape(len(x), -1, 3), axis=1)[:, None, None, :]
     return np.ascontiguousarray((x / 64.0).transpose(0, 3, 1, 2))
 
@@ -657,7 +665,7 @@ def zone_of(x, zones):
     return None
 
 
-def crop(frame, cx, cy, size=CROP):
+def crop(frame, cx, cy, size=CUT):
     """size x size pixels centred on (cx, cy), kept inside the frame."""
     x0 = min(max(cx - size // 2, 0), frame.shape[1] - size)
     y0 = min(max(cy - size // 2, 0), frame.shape[0] - size)

@@ -15,8 +15,9 @@ detector picks up the new file by itself.
 Neighbouring minutes are near-duplicates, so the check holds out whole days,
 never a random sample.
 
-The model sees the 64x64 crop centred on a candidate (BGR, as the finder
-saves it), minus the crop's median colour (finder.prep), and gives P(kite).
+The model sees the crop centred on a candidate (BGR, as the finder saves
+it: CUT px since the narrower lens, 64 before) shrunk to 64x64, minus the
+crop's median colour (finder.prep), and gives P(kite).
 Riders and wings count as not kite: the public page boxes kites only.
 
 The copy of the data defaults to ~/kitecam-data (--data), outside the repo:
@@ -37,7 +38,7 @@ import torch.nn.functional as F
 from onnx import TensorProto, helper, numpy_helper
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from finder import CROP as SIZE, LIVE_MAX_LONG, LIVE_MIN_AREA, LIVE_MIN_LONG, LIVE_MIN_SCORE, prep  # noqa: E402  (the Jetson preps crops the same way)
+from finder import CROP as SIZE, CUT, LIVE_MAX_LONG, LIVE_MIN_AREA, LIVE_MIN_LONG, LIVE_MIN_SCORE, prep  # noqa: E402  (the Jetson preps crops the same way)
 
 NOT_KITE, KITE, UNSURE, RIDER, WING = 0, 1, 2, 3, 4
 JETSON_CROPS = "/srv/kitecam/data/candidates"
@@ -57,7 +58,7 @@ def load(data_dir):
     for taken, crop, label, score, area, w, h in rows:
         path = os.path.join(data_dir, "candidates", os.path.relpath(crop, JETSON_CROPS))
         img = cv2.imread(path)
-        if img is None or img.shape[:2] != (SIZE, SIZE):
+        if img is None or img.shape[:2] not in ((SIZE, SIZE), (CUT, CUT)):
             continue
         images.append(img)
         meta.append({"day": taken[:10], "label": label, "kite": int(label == KITE),

@@ -86,7 +86,7 @@ ADD_BOX = finder.px(4)
 ADD_SNAP_PX = finder.px(6)
 # The labelling page's "where" view: this many pixels square around a
 # candidate, enough to re-centre on a kite anywhere in its crop.
-AROUND = 160
+AROUND = finder.px(160)
 SAMPLE_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}/\d{6}(_band_\d+_\d+)?\.jpg$")
 
 # RIDER: a person in the water, usually the dark spot below-left of a kite.
@@ -201,7 +201,7 @@ def save_loops(sample, crops):
         tall = np.vstack([finder.crop(part, cx - bx, cy - by) for part in parts])
         tall = Image.fromarray(cv2.cvtColor(tall, cv2.COLOR_BGR2RGB)).convert(
             "P", palette=Image.ADAPTIVE, colors=LOOP_COLOURS, dither=Image.NONE)
-        n = finder.CROP
+        n = finder.CUT
         images = [tall.crop((0, i * n, n, (i + 1) * n)) for i in range(len(parts))]
         images[0].save(loop_path(crop_file), "GIF", save_all=True, append_images=images[1:],
                        duration=LOOP_FRAME_MS, loop=0)
@@ -272,7 +272,7 @@ class Scanner:
             if not rows:
                 return
             crops = [cv2.imread(r["crop"]) for r in rows]
-            ok = [i for i, c in enumerate(crops) if c is not None and c.shape[:2] == (finder.CROP, finder.CROP)]
+            ok = [i for i, c in enumerate(crops) if c is not None and c.shape[:2] in ((finder.CUT,) * 2, (finder.CROP,) * 2)]
             ps = [None] * len(rows)
             if ok:
                 for i, p in zip(ok, self.model.p_kite([crops[i] for i in ok])):
@@ -527,7 +527,7 @@ def index():
         c["ax"], c["ay"] = around_origin(c["cx"], c["cy"])
     return render_template("label.html", todo=todo, days=days, frames=frames,
                            review=review, page=page, more=more,
-                           around=AROUND, crop=finder.CROP, frame_w=finder.FRAME_W, frame_h=finder.FRAME_H,
+                           around=AROUND, crop=finder.CUT, frame_w=finder.FRAME_W, frame_h=finder.FRAME_H,
                            kites=counts.get(KITE, 0), riders=counts.get(RIDER, 0), wings=counts.get(WING, 0),
                            not_kites=counts.get(NOT_KITE, 0),
                            unsure=counts.get(UNSURE, 0), unlabelled=counts.get(-1, 0))
@@ -557,13 +557,15 @@ def context_image(cid):
     frame = finder.load_frame(row["frame"])
     if frame is None:
         abort(404)
-    w, h = 640, 320
+    # 640 x 320 shown twice as big on the first view; the narrower lens's
+    # pixels are already 2.34x as big, so twice the size, shown as it is.
+    w, h = 1280, 640
     x0 = min(max(row["x"] + row["w"] // 2 - w // 2, 0), frame.shape[1] - w)
     y0 = min(max(row["y"] + row["h"] // 2 - h // 2, 0), frame.shape[0] - h)
     view = frame[y0:y0 + h, x0:x0 + w].copy()
-    cv2.rectangle(view, (row["x"] - x0 - 6, row["y"] - y0 - 6),
-                  (row["x"] - x0 + row["w"] + 6, row["y"] - y0 + row["h"] + 6), (0, 0, 255), 1)
-    view = cv2.resize(view, None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST)
+    pad = finder.px(6)
+    cv2.rectangle(view, (row["x"] - x0 - pad, row["y"] - y0 - pad),
+                  (row["x"] - x0 + row["w"] + pad, row["y"] - y0 + row["h"] + pad), (0, 0, 255), 2)
     ok, jpeg = cv2.imencode(".jpg", view, [cv2.IMWRITE_JPEG_QUALITY, 90])
     return Response(jpeg.tobytes(), mimetype="image/jpeg")
 
