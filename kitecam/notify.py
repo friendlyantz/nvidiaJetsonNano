@@ -42,7 +42,8 @@ MIN_HITS = 3
 # 3 checks spanned 2 s at one check a second; at two a second the time keeps
 # the bar where it was, for old and new tracks alike.
 MIN_SECONDS = 2.0
-MIN_P = 0.7
+# 0.9 for now, with webcam/app.py CLIP_MIN_P (sails at 0.71-0.89 on 15 Dec 2026).
+MIN_P = 0.9
 SESSION_GAP_S = 30 * 60
 MIN_APART_S = 15 * 60
 MAX_PER_DAY = 20

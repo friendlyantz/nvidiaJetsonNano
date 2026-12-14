@@ -186,7 +186,10 @@ CLIP_MIN_HITS = 4
 CLIP_MIN_S = 3.0
 # Clips stay public for days, so they need more certainty than a live box
 # (finder.KITE_P): a paddleboard at 0.55 made one on the first day.
-CLIP_MIN_P = 0.7
+# 0.9 for now (15 Dec 2026): a sailing school's striped dinghies and white
+# sails in the moored fleet made 12 clips at 0.71-0.89 with model r9, whose
+# kite clips mostly score 0.9+. Back to 0.7 once a model trained on them is live.
+CLIP_MIN_P = 0.9
 CLIP_MAX_FRAMES = 20   # 10 s of checks, played at double speed
 CLIP_COLOURS = 64
 # A week, so "Recent kiters" still has something during a flat spell. With
