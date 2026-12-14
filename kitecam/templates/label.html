@@ -80,7 +80,9 @@
     <h1>{% if review %}Review: marked not kite{% else %}Kite labelling{% endif %}</h1>
     <p class="stats">
         Kites <b>{{ kites }}</b> · riders <b>{{ riders }}</b> · wings <b>{{ wings }}</b> · not kites <b>{{ not_kites }}</b> · unsure <b>{{ unsure }}</b>
-        · to label <b>{{ unlabelled }}</b>
+        · to label <b>{{ unlabelled if show_all else queued }}</b>
+        {% if not review %}· model sure, not shown <b>{{ 0 if show_all else hidden }}</b>
+        ({% if show_all %}<a class="nav" href="/">show only unsure</a>{% else %}<a class="nav" href="/?all=1">show all</a>{% endif %}){% endif %}
         · frames checked <b>{{ frames[0] }}</b>{% if frames[1] %}, latest {{ frames[1][11:16] }}{% endif %}
     </p>
     {% if review %}
@@ -103,6 +105,8 @@
         tile turns unsure so the off-centre one stays out of training.
         Each page holds the ones the model is least sure about, its likely kites first; the
         corner number is its guess that it's a kite.
+        Crops it's sure about (under {{ '%d' % (sure_not * 100) }}% or {{ '%d' % (sure_kite * 100) }}% and up) are left
+        out, apart from one in {{ check_every }} as a check; "show all" brings them back.
         <a class="nav" href="/?review=1">Review ones marked not kite</a> ·
         <a class="nav" href="/add">Add a kite the finder missed</a> ·
         <a class="nav" href="/area.jpg" target="_blank" rel="noopener">Show search area</a> ·

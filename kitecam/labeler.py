@@ -79,6 +79,16 @@ LOOP_KEEP_DAYS = 7    # then the loops go (~40 KB each; the crops stay)
 MAX_GAP_S = 150
 PAGE_SIZE = 48
 LIKELY_P = 0.7    # crops the model calls kites at this P or more come first in the queue
+# The queue leaves out crops the model is sure about (P under SURE_NOT_P or at
+# least SURE_KITE_P), apart from one in CHECK_EVERY as a check that it's still
+# right. On 14 Dec 2026, 85% of the day's ~2,900 crops were that sure, and a
+# model that hadn't seen them got 12 of those 1,155 wrong. Its other mistakes,
+# 46 of 212, were in between. ?all=1 shows every crop.
+SURE_NOT_P = 0.02
+SURE_KITE_P = 0.98
+CHECK_EVERY = 20
+QUEUED = "label IS NULL AND (kite_p IS NULL OR (kite_p >= %s AND kite_p < %s) OR id %% %d = 0)" % (
+    SURE_NOT_P, SURE_KITE_P, CHECK_EVERY)
 # /add: how many recent samples it can step back through, the box an added
 # kite gets (its real size isn't known), and how close a click must be to a
 # candidate the finder already has to relabel that one instead.
@@ -490,6 +500,7 @@ def index():
     # so a high P here means it still disagrees with the label. Crops it
     # hasn't scored yet come last, strongest first.
     review = request.args.get("review") == "1"
+    show_all = request.args.get("all") == "1"
     page = max(0, request.args.get("page", 0, type=int))
     with closing(connect()) as conn:
         if review:
@@ -503,13 +514,16 @@ def index():
             # counts most. Then the ones it's least sure about (P nearest
             # 0.5), which teach it the most. The confident not-kites, the
             # bulk, come last. Without a model, or for crops it hasn't
-            # scored yet: quiet spots first, newest first.
+            # scored yet: quiet spots first, newest first. Only the QUEUED
+            # ones, unless ?all=1.
             todo = conn.execute(
-                "SELECT id, taken, score, busy, kite_p, changed, x, y, w, h, crop FROM candidates WHERE label IS NULL"
+                "SELECT id, taken, score, busy, kite_p, changed, x, y, w, h, crop FROM candidates WHERE "
+                + ("label IS NULL" if show_all else QUEUED) +
                 " ORDER BY kite_p IS NULL, kite_p < ?, ABS(kite_p - 0.5), busy, taken DESC, score DESC LIMIT ?",
                 (LIKELY_P, PAGE_SIZE)).fetchall()
         counts = {row[0]: row[1] for row in conn.execute(
             "SELECT IFNULL(label, -1), COUNT(*) FROM candidates GROUP BY label")}
+        queued = conn.execute("SELECT COUNT(*) FROM candidates WHERE " + QUEUED).fetchone()[0]
         days = conn.execute(
             "SELECT substr(taken, 1, 10) AS day, COUNT(*) AS n FROM candidates"
             " WHERE label IS NULL GROUP BY day ORDER BY day DESC").fetchall()
@@ -527,7 +541,9 @@ def index():
     for c in todo:
         c["ax"], c["ay"] = around_origin(c["cx"], c["cy"])
     return render_template("label.html", todo=todo, days=days, frames=frames,
-                           review=review, page=page, more=more,
+                           review=review, page=page, more=more, show_all=show_all,
+                           queued=queued, hidden=counts.get(-1, 0) - queued,
+                           sure_not=SURE_NOT_P, sure_kite=SURE_KITE_P, check_every=CHECK_EVERY,
                            around=AROUND, crop=finder.CUT, frame_w=finder.FRAME_W, frame_h=finder.FRAME_H,
                            kites=counts.get(KITE, 0), riders=counts.get(RIDER, 0), wings=counts.get(WING, 0),
                            not_kites=counts.get(NOT_KITE, 0),
