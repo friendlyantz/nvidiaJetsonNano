@@ -371,7 +371,7 @@ def make_search():
         import search
         with open(WATER_PATH) as f:
             x0, y0, _, _ = finder.band(json.load(f)["polygon"])
-        s = search.Search((x0, y0))
+        s = search.Search((x0, y0), scale=finder.VIEW_SCALE)
         print("search model: %s, band %dx%d at %d,%d" % (search.ENGINE_PATH, s.w, s.h, x0, y0), flush=True)
         return s
     except Exception as e:

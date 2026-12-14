@@ -458,7 +458,8 @@ class LiveDetector:
         for cx, cy, s in spots:
             if all(abs(c["x"] + c["w"] / 2.0 - cx) > SEARCH_SAME_PX or abs(c["y"] + c["h"] / 2.0 - cy) > SEARCH_SAME_PX
                    for c in strong):
-                strong.append({"x": cx - 3, "y": cy - 3, "w": 6, "h": 6, "area": 36, "score": 0.0, "search": round(s, 3)})
+                strong.append({"x": cx - px(3), "y": cy - px(3), "w": px(6), "h": px(6), "area": px_area(36),
+                               "score": 0.0, "search": round(s, 3)})
         if self.model is not None and strong:
             # Centred like the labelling page's crops, which the model learned from.
             crops = [crop(frame, c["x"] + c["w"] // 2, c["y"] + c["h"] // 2) for c in strong]

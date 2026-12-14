@@ -60,6 +60,8 @@ def load(data_dir):
         img = cv2.imread(path)
         if img is None or img.shape[:2] not in ((SIZE, SIZE), (CUT, CUT)):
             continue
+        if img.shape[0] != SIZE:  # shrunk here as prep() would, so all stack together
+            img = cv2.resize(img, (SIZE, SIZE), interpolation=cv2.INTER_AREA)
         images.append(img)
         meta.append({"day": taken[:10], "label": label, "kite": int(label == KITE),
                      "strong": is_strong(score, area, w, h)})
