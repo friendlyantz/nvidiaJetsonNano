@@ -169,6 +169,7 @@ CONFIG_PATH = os.environ.get("KITECAM_CONFIG", "/srv/kitecam/config.json")
 latest_frames = None
 latest_view = None   # newest public view (cropped, with text), before JPEG
 latest_spots = None  # (time, [(cx, cy, score)]): the search model's newest spots
+SPOTS_MAX_AGE_S = 3.0  # saved with a band sample only if this fresh
 camera_started = None
 live_state = {"ready": False, "checked": 0.0, "kites": [], "maybe": [], "area": None}
 
@@ -742,7 +743,8 @@ def save_sample(raw):
         spots = latest_spots
         # Written first: the labeller takes a sample once its .jpg is there.
         # Only from the last check or two, so a moving kite is still at its spot.
-        if spots is not None and time.time() - spots[0] <= 2 * LIVE_CHECK_S:
+        # On the narrower lens a check with search takes ~1.5 s, not LIVE_CHECK_S.
+        if spots is not None and time.time() - spots[0] <= SPOTS_MAX_AGE_S:
             try:
                 with open(os.path.join(day_dir, name[:-4] + ".spots.json"), "w") as f:
                     json.dump([[cx, cy, round(score, 3)] for cx, cy, score in spots[1]], f)
