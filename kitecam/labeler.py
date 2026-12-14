@@ -34,6 +34,7 @@ from PIL import Image
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 import bora
+import camwatch
 import finder
 import notify
 import sun
@@ -978,6 +979,9 @@ if __name__ == "__main__":
     threading.Thread(target=poll_wind_forever, daemon=True).start()
     # "Kiters on the water" through ntfy, when config.json has an ntfy topic.
     threading.Thread(target=notify.run_forever, args=(CONFIG_PATH, TRACKS_DB, os.path.join(DATA_DIR, "ntfy.json")),
+                     daemon=True).start()
+    # A private alert when the camera stops in daylight, when config.json's ntfy has an alert_topic.
+    threading.Thread(target=camwatch.run_forever, args=(CONFIG_PATH, SAMPLES_DIR, os.path.join(DATA_DIR, "camwatch.json")),
                      daemon=True).start()
     # How many kites are out, to Bora's page for the spot, when config.json has a bora token and spot.
     threading.Thread(target=bora.run_forever, args=(CONFIG_PATH, TRACKS_DB), daemon=True).start()

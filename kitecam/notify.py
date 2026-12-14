@@ -138,7 +138,8 @@ def message(kind, recent, cfg):
 
 
 def send(cfg, msg):
-    body = dict(msg, topic=cfg["topic"], tags=["kite"])
+    body = dict({"tags": ["kite"]}, **msg)
+    body["topic"] = cfg["topic"]
     req = urllib.request.Request(cfg.get("server", "https://ntfy.sh").rstrip("/"),
                                  data=json.dumps(body).encode("utf-8"),
                                  headers={"Content-Type": "application/json"}, method="POST")
