@@ -1,187 +1,175 @@
 # Kite cam on a Jetson Nano
 
-A public weather cam for a kite spot, running on a Jetson Nano behind a window. The page shows the live view with boxes around kites, how many kites were out yesterday and today, and clips of recent kiters. It also sends a push notification when people are kiting and reports the kite count to [Bora](https://bora.au), a wind map.
+A public weather cam for a kite spot, running on a Jetson Nano behind a window. The page shows the live view with boxes around kites, how many kites were out yesterday and today, and clips of recent kiters. It sends a push notification when people are kiting and reports the kite count to [Bora](https://bora.au), a wind map.
 
-Kites are 6–9 px on the fisheye lens, so stock detectors (COCO/YOLO "kite") don't work. A colour finder picks out candidates, and a small CNN trained on hand labels decides which are kites.
+Kites are small in the picture (about 15–20 px since the 13 Dec 2026 lens), so stock detectors (COCO/YOLO "kite") don't work. Hand-written rules and a small search net on the GPU suggest spots; a small CNN trained on hand labels decides which are kites.
 
-> **This repo is public.** Never commit the spot's location, station names or IDs, LAN addresses or secrets. They live in `/srv/kitecam/config.json` on the Jetson (see [Configuration](#configuration)).
+> **This repo is public.** Never commit the spot's location, station names or IDs, LAN addresses or secrets. They live in `/srv/kitecam/config.json` on the Jetson ([Configuration](#configuration)).
 
-The laptop's git repo is the source of truth. The Jetson has a checkout of the same repo and only gets code by fast-forwarding to what was pushed ([Deploy and test](#deploy-and-test)).
+The laptop's git repo is the source of truth. The Jetson has a checkout and only gets code by fast-forwarding to what was pushed ([Deploy](#deploy)). How the project got here: [docs/how-it-got-here.md](docs/how-it-got-here.md).
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `webcam/app.py` | camera server: public view, live detection, clips, track log, training samples, all-day video, public page |
-| `webcam/templates/` | `live.html` (the public page), `preview.html` (LAN-only detection view) |
-| `webcam/static/` | app manifest, service worker and icons |
-| `kitecam/finder.py` | candidate finder, live detector, kite model, zones |
-| `kitecam/labeler.py` | labelling service: labelling page, Tracks page, wind poller; runs `notify.py` and `bora.py` |
-| `kitecam/notify.py`, `kitecam/bora.py` | ntfy notifications, Bora push |
-| `kitecam/sun.py` | sunrise and sunset, for when the camera and detection run |
-| `kitecam/water.json` | search area, zones and areas, in pixels |
-| `kitecam/kitecam-labeler.service` | systemd unit for the labeller |
-| `kitecam/train/` | training (`train.py`), detector replays (`replay.py`), sync and model deploy (`jetson.sh`) |
-| `mise.toml` | training and model tasks ([Kite model](#kite-model)) |
-| `basics/`, `matPLotLib/`, `openCV/`, `webcam/app_*.py` | early experiments, not used |
+| `webcam/app.py` | camera server: public view and page, live detection, clips, track log, samples, all-day video |
+| `webcam/templates/`, `webcam/static/` | `live.html` (public page), `preview.html` (LAN), app manifest, service worker, icons |
+| `kitecam/finder.py` | rules finder, live detector and tracker, kite CNN wrapper, lens scale (`VIEW_SCALE`, `px()`) |
+| `kitecam/search.py` | the search net on the GPU (TensorRT) |
+| `kitecam/labeler.py` | labelling service: labelling page, Tracks page, wind poller; runs `notify.py`, `bora.py`, `camwatch.py` |
+| `kitecam/notify.py`, `bora.py`, `camwatch.py` | ntfy kite alerts, Bora push, private "camera stopped" alert |
+| `kitecam/sun.py`, `kitecam/water.json` | daylight times; search area, zones and areas in pixels |
+| `kitecam/train/` | `train.py` (CNN), `replay.py` (detector replays), `jetson.sh` (sync, deploy, video) |
+| `mise.toml` | laptop tasks ([Models](#models)) |
+| `basics/`, `matPLotLib/`, `openCV/`, `webcam/app_*.py` | early experiments, unused |
 
 ## Platform
 
 | Item | Fact |
 |---|---|
-| Board | Jetson Nano B01 (4 GB). JetPack 4.4.1 = L4T R32.4.4: CUDA 10.2, cuDNN 8.0, TensorRT 7.1.3. Ubuntu 18.04.6, Python 3.6.9, Flask 2.0.3, OpenCV 4.1.1 (NVIDIA build with GStreamer), Pillow 5.1. |
-| Camera | IMX219 (Pi Camera v2 type) with a ~160° fisheye lens on CAM0; CAM1 is free. Full sensor 3264×2464 through GStreamer `nvarguscamerasrc` at ~2 fps, exposure −2 EV (`EXPOSURE_EV`) so the bay isn't overexposed by metering the room. Indoors, lens close to the glass. |
-| Storage | 200 GB SD card; samples use ~150 MB a day, the all-day video ~12 GB a day (a week kept). |
-| Power | 5–10 W at the wall. The micro-USB supply holds 4.94 V under full load. |
-| Access | SSH, key only, as the app user (passwordless sudo). The login shell is zsh: keep one-liners POSIX or pipe scripts to `bash -s`. git 2.17, no GitHub SSH key (pulls over HTTPS). |
+| Board | Jetson Nano B01 4 GB, JetPack 4.4.1 (CUDA 10.2, TensorRT 7.1.3), Ubuntu 18.04, Python 3.6.9, OpenCV 4.1.1 with GStreamer, Flask 2.0.3 |
+| Camera | IMX219 on CAM0, full sensor 3264×2464 at ~2 fps via `nvarguscamerasrc`, `EXPOSURE_EV` −1. Narrower M12 lens since 13 Dec 2026, fitted turned 16.9° (`ROTATE_DEG`, every frame is levelled) |
+| Storage | 200 GB SD card (2018). Video ~20 GB a day, self-limited; crops and samples ~0.5–0.9 GB a day, samples and unlabelled crops deleted after 30 days |
+| Power | 5–10 W |
+| Access | SSH, key only; passwordless sudo. Login shell is zsh: keep one-liners POSIX, add `< /dev/null` to remote commands that could read stdin |
 
 Gotchas:
-- If the camera process is killed while holding the camera, `nvargus-daemon` gets stuck ("Failed to create CameraProvider"). `app.py` releases the camera on SIGTERM. To recover: stop the server, `sudo systemctl restart nvargus-daemon`, start it.
-- Pink cast, strongest at the edges: the ISP tuning is for the stock lens.
-- Auto-exposure takes about a minute to settle after the camera starts.
+- A killed camera process leaves `nvargus-daemon` stuck. Always restart the camera server as: `sudo systemctl stop onlycams-server && sudo systemctl restart nvargus-daemon && sudo systemctl start onlycams-server`, then check the log shows `recording …`.
+- Memory is tight (~800 MB free with the search net running). Test scripts on the Jetson should copy crops and stay small.
+- Pink cast at the edges (ISP tuned for the stock lens). Auto-exposure takes ~1 minute to settle.
 
 ## Services
 
 | Service | Code | Port | Reachable from | Does |
 |---|---|---|---|---|
-| `onlycams-server` | `webcam/app.py` | 5000 | the internet through the Cloudflare tunnel (allowlisted paths only), and the LAN | owns the camera; public view, live detection, clips, track log, training samples, all-day video |
-| `kitecam-labeler` | `kitecam/labeler.py` | 5001 | LAN only | candidate finder on the samples, labelling page, Tracks page, wind poller, ntfy, Bora |
+| `onlycams-server` | `webcam/app.py` | 5000 | internet via Cloudflare tunnel (allowlisted paths), LAN | owns the camera; everything live |
+| `kitecam-labeler` | `kitecam/labeler.py` | 5001 | LAN only | labelling queue and pages, wind, ntfy, Bora, camera watch; safe to restart any time |
 | `cloudflared` | Cloudflare apt package | – | outbound only | tunnels the public hostname to `localhost:5000` |
 
-All three are systemd services. The labeller runs at `Nice=10` and never touches the camera, so restarting it is always safe.
-
-The camera sleeps from dusk to first light (sun 6° below the horizon, `sun.CAMERA_ELEVATION`) while the server and page stay up. Overnight the page shows the last daylight picture, dimmed, with "Camera sleeping until <first light>".
+The camera sleeps from dusk to first light (sun 6° below the horizon); the page then shows the last daylight picture, dimmed.
 
 ## Public page
 
-`/` and `/live` show:
+`/` and `/live`: the live view (refreshed every 3 s, kites boxed with the model's confidence; on phones 2.2× larger and scrollable), **Kites out** (most kites at once per 10 min, yesterday and today), **Recent kiters** (newest 3 clips), **What it costs to run**, and wind links from the config. Installs as an app; the service worker only shows "The camera can't be reached" when the page can't load.
 
-- the live view, refreshed every 3 s with a crossfade. It's a crop of the bay with the time, a PayID bar, and the area right of the chimneys blurred. Kites get thin corner brackets labelled with the model's confidence ("97%", capped at 99%). While kites are boxed, the server publishes the frame it checked, so the boxes sit on the kites. On screens up to 760 px wide the picture shows 2.2× larger and scrolls sideways, with a bar under it showing (and moving) which part is in view; a tap switches to the whole view and back, and the choice is remembered in the browser;
-- **Kites out**: two rows, yesterday and today, first light to dusk. Each row shows the most kites out at once in each 10 minutes, counted the same way as the notifications, and only sessions of 2+ tracks. Under it is today's kite-time by zone (pier, middle, shore);
-- **Recent kiters**: the newest 3 clips, with a date once they're older than a day;
-- **What it costs to run**: equipment, electricity and beer hours, set at the top of the section in `live.html`; the electricity and beer counters tick while it's open;
-- wind links in the footer, from the config file.
+Only these paths answer through the tunnel (`PUBLIC_PATHS` / `PUBLIC_CLIP` in `app.py`); anything else, including new routes, is a 404 from outside:
 
-It installs as an app (Add to Home Screen). The service worker only steps in when the page can't load, showing "The camera can't be reached" and retrying.
+| Path | Cache |
+|---|---|
+| `/`, `/live` | `max-age=30`, cached at Cloudflare by a Cache Rule |
+| `/latest.jpg?t=<3 s slot>` | `max-age=3`: every viewer asks for the same slot |
+| `/kites/recent.js?t=<30 s slot>` | `max-age=30` (JSON named `.js` so Cloudflare caches it) |
+| `/kites/<day>/<HHMMSS_x>.gif` | a week, immutable |
+| manifest, `/sw.js`, icons | `no-cache` / a day |
 
-### What's public, and caching
-
-Only these paths answer through the tunnel (`PUBLIC_PATHS` / `PUBLIC_CLIP` in `app.py`). `/stream` and `/preview` redirect outsiders to `/live`. Everything else is a 404 from outside, including any route added later unless it's listed.
-
-| Path | Cache | Notes |
-|---|---|---|
-| `/`, `/live` | `max-age=30`; Cloudflare caches it through a Cache Rule (host + path, edge TTL from the header) | the page |
-| `/latest.jpg?t=<3 s slot>` | `max-age=3` | every viewer asks for the same slot, so Cloudflare fetches one image per slot |
-| `/kites/recent.js?t=<30 s slot>` | `max-age=30` | JSON: the newest clips and the Kites out strip. `.js` because Cloudflare caches by extension and skips `.json` |
-| `/kites/<day>/<HHMMSS_x>.gif` | `max-age=604800, immutable` | kite clips |
-| `/manifest.webmanifest`, `/sw.js`, icons | `no-cache` for the manifest and service worker, a day for icons | the installable app |
-
-`off_slot()` redirects made-up `?t=` values or extra parameters to the current slot, so nobody can skip the cache. Tiered Cache is on. With this caching, home upload stays at ~0.3 Mbit/s whatever the number of viewers, and Cloudflare only fetches while someone is watching. Cloudflare's free plan forbids serving video or large files through the CDN, so the page uses JPEG snapshots and small GIF clips only.
+Made-up `?t=` values redirect to the current slot. Upload stays ~0.3 Mbit/s whatever the viewer count. Cloudflare's free plan forbids video, hence JPEG snapshots and small GIFs.
 
 ## LAN-only tools
 
-| URL (Jetson's LAN address) | What |
+| URL | What |
 |---|---|
-| `:5000/stream` | full-rate MJPEG of the public view, for focusing and testing |
-| `:5000/preview` | the public view about once a second with green (kite) and yellow (maybe, or turned down by the model) boxes, each with P(kite); search area, zones, areas and latest station wind |
-| `:5000/tracks.json` | the latest 50 tracks, summarised |
-| `:5001/` | labelling page: tap kite / rider / wing / unsure, and Save marks the rest not kite. Each page holds the 48 crops the model is least sure about (P nearest 0.5, shown on each crop, rescored after each model deploy), shown with its likely kites first and a divider before its likely not-kites, since a 10% and a 90% are equally unsure. Review mode lists "not kite" by score. A per-day "nobody kiting" button. **Show search area** opens `/area.jpg`. A tile's **where** shows the spot wider (`/around/<id>.png`): tap a kite that sits off-centre and a crop centred on it is saved (like `/add`), and the tile turns unsure so its off-centre crop stays out of training |
-| `:5001/add` | add a kite the finder missed (mostly white kites against the far shore): click it on a recent sample at full size, pick a label and save. A click within 6 px of a finder candidate relabels that one instead |
-| `:5001/tracks` | Tracks page: day map of tracks coloured by station wind, kites per 10 min by zone, wind chart on the same time axis, tables |
+| `:5000/preview` | the view with every candidate boxed and scored, search area, zones |
+| `:5000/stream`, `:5000/tracks.json` | full-rate MJPEG; latest 50 tracks |
+| `:5001/` | labelling: tap kite / rider / wing / unsure, Save marks the rest not kite. Shows only crops the model is unsure of (P 0.02–0.98) plus 1 in 20 of the rest as a check; **show all** lists everything. **where** re-centres an off-centre kite. Review mode lists "not kite" by score |
+| `:5001/add` | click in a kite the finder missed |
+| `:5001/tracks` | day map of tracks, kites per zone, wind |
 
 ## How detection works
 
-Data lives under `/srv/kitecam/` on the Jetson.
+```
+camera frame (levelled)
+   ├─► rules (CPU): dots that stand out ───────────────┐
+   └─► search net (GPU): up to 10 spots, whole band ────┤
+                                                        ▼
+                    kite CNN scores a crop of each spot (CPU)
+                                                        ▼
+            tracker: seen over 3+ s, P ≥ 0.7, moved ≥ px(10)
+                                                        ▼
+                 box on the public view, clip, alerts, Bora
+```
 
-- **Samples** (`samples/YYYY-MM-DD/`): once a minute in daylight, a band around the water area (`HHMMSS_band_X_Y.jpg`, ~160 KB), plus one full frame an hour for redrawing the area. `finder.load_frame()` puts a band back on a full-size black frame, so coordinates stay full-frame.
-- **All-day video** (`video/YYYY-MM-DD/`): every camera frame (~2 fps) in daylight, raw (no text, boxes or blur), of the same band rounded up to 16 px blocks. It's for replaying whole days through the detector and for training. Hardware H.265 at constant quality `VIDEO_QP` 15, one bare `.h265` file an hour (`HHMMSS_band_X_Y.h265`) plus a `.txt` with each frame's Unix time. That's ~1.7 Mbit/s, ~12 GB a day. The oldest days are deleted to stay under 80 GB and keep 30 GB free (`VIDEO_KEEP_GB`, `VIDEO_MIN_FREE_GB`). `mise run video YYYY-MM-DD [HH]` copies a day or an hour to `~/kitecam-data/video/`; `mise run sync` leaves video alone. QP 15 was picked on 7 Dec's 1,222 labelled kites: it changed the model's P about as much as JPEG q90 does, and QP 24 lost 4× as many kites. The colour conversion runs on the CPU, because the Jetson's `nvvidconv` makes full-range YUV that decoders read as limited range, clipping the bright sky and skyline.
-- **Candidate finder** (`finder.py`): Lab colour or darkness standing out from a 21 px local median, inside the water area. It leaves out what stood out in the previous sample before joining pixels into blobs (so a kite touching the far shore, the breakwater, masts or palm fronds stays a blob of its own), needs ≥ 4 px, and marks recurring spots busy. The labeller runs it on each new sample and keeps 64×64 crops (now and a minute earlier) in `data/candidates/`, with labels in `data/kitecam.db`. It also adds up to 10 candidates per sample from the "changed" finder (below) that the model gives ≥ 0.3, marked "live" on their tiles.
-- **Labels**: 0 not kite, 1 kite, 2 unsure (left out of training), 3 rider (a person on the water, usually the dark dot near a kite), 4 wing (a handheld wing or sail: wing foilers, windsurfers; a kite foiler's kite is a kite). Labels can be merged at training time but never split, so label finely. New kite days are worth far more than more boats.
-- **Live detection** (`finder.LiveDetector`, run in `app.py`): about once a second, after the camera's exposure has settled, while the sun is above −2° (`sun.DAYLIGHT_ELEVATION`). A candidate needs score ≥ 1, area ≥ 3 px and a long side of 2–15 px (`finder.LIVE_MIN_*`, `LIVE_MAX_LONG`; longer blobs are shimmer along the far shore), up to 30 px left of x 1410, where the water is nearer and kites look bigger (`LIVE_NEAR`). What stood out 15 s earlier is left out before pixels are joined into blobs (`LIVE_SPLIT`), and a kite must be seen in 2 checks in a row. A sighting joins the track whose predicted spot (last position moved on at its recent speed, at most 15 px/s) is nearest, within 40 px plus 5 px for each second the track has been missing; a track ends after 8 s unseen (`finder.TRACK_*`), so a kite behind a palm for a few seconds keeps its track. Boxes show only while a track was seen in the last 2 checks. The model then scores each candidate's crop, and a track counts as a kite while its crops average P(kite) ≥ 0.5 (`finder.KITE_P`). Without a model file the rule alone decides.
-- **Two finders** (`finder.LIVE_METHOD`): `"standout"` (live now) looks for what stands out from its surroundings. `"changed"` compares each pixel's detail with the range of detail nearby 15–18 s earlier, so the static skyline cancels out and white kites in front of it are found. With no kites out, `"changed"` still boxes the far-side skyline about twice a minute, which the model can't yet tell from white kites. Switch to it once `mise run replay` shows few false boxes on every recording.
-- **Kites move**: masts on moored yachts sway in strong wind and can score as kites, but stay put. A track only gets a clip, or counts on the strip, in notifications and for Bora, if its centre ranged at least 10 px (`finder.MIN_MOVE_PX`). Live boxes don't wait for this.
-- **Clips** (`data/clips/`): a GIF for each kite track with ≥ 4 hits and P(kite) ≥ 0.7 (`CLIP_MIN_P`, stricter than live boxes because a clip stays up for days). Up to 10 frames at one per second, played at 2×, ~100–250 KB. Deleted after 7 days; at most 1,000 kept.
-- **Tracks** (`data/tracks.db`): every track seen in 2+ checks with its path (`[t, x, y, w, h, score, p]` per check), the `water.json` version it belongs to, its clip, and `kite_p` (the model's average). Tracks under 0.2 aren't logged (glare, palms, waves: ~98% of tracks). Tracks from 0.2 to 0.5 are what the model turned down, kept for checking it and left off the Tracks page.
-- **Wind** (`data/wind.db`): the labeller polls a BOM state observations XML over anonymous FTP every 10 min in daylight (BOM's per-station pages refuse scripts). **Not shown publicly**: under BOM's terms, content without a stated CC BY licence is for personal use only, and this feed states none. The public page links to wind sites instead. If BOM permission is ever sought, mention the page's donation buttons.
-- **Notifications** (`notify.py`, run by the labeller once a minute): one "Kiters on the water" push through ntfy per kiting session, not per kite. It needs 2 kite tracks within 15 min, each seen in 3+ checks with P(kite) ≥ 0.7, so a single kiter is enough. A session ends after 30 min without kites. "Getting busy" goes out when at least 2 more kites are out at once than last announced. At most one message every 15 min and 20 a day (ntfy.sh's free plan allows 250 a day per IP, and topics are public). The message links to the page and attaches the newest clip by URL; no station wind. State is in `data/ntfy.json`. On the Jetson, `python3 kitecam/notify.py` shows what it would do now; `--test <topic>` sends a sample.
-- **Bora** (`bora.py`, run by the labeller once a minute): pushes the kite count to bora.au, which shows it on the spot's page while it's under 10 minutes old (`POST /api/cams/onlycams`, static bearer token). `counts.kite` is the most kite tracks out at once in the last 5 min, counted like the notifications. With no kites it's left out, so Bora shows just the cam link rather than "Nobody on the water". `visibility` is good, dark (after sunset), starting, or offline (the camera server isn't answering or checking). It also sends tracks, zones, areas, model and finder, which Bora stores but doesn't show yet. No station wind. On the Jetson, `python3 kitecam/bora.py` shows what it would send now; `--send` sends it once.
+- **Checks** run back to back while the sun is above −2°: ~1.5 s each on the new lens (`LIVE_CHECK_S` 0.5 is the floor). Rules count seconds, not checks.
+- **Rules finder** (`finder.py`): colour or darkness standing out from a local median inside the water area, sizes scaled by `px()`.
+- **Search net** (`search.py`, `/srv/kitecam/models/search.trt`): a small fully-convolutional net, ~200 ms per check on the GPU. Trained on the old lens; the band is shrunk by `VIEW_SCALE` to match. It only suggests: the CNN and tracker still decide. Off: `LIVE_SEARCH = False` or remove the engine.
+- **Kite CNN** (`/srv/kitecam/models/kite.onnx`, `cv2.dnn`): sees a 150 px cut shrunk to 64×64. A new file is picked up live, no restart.
+- **Clips** (`data/clips/`): ≥ 4 hits over ≥ 3 s, P ≥ 0.7, moved, inside the public view; one per kite per 3 min. Kept 7 days, at most 1,000.
+- **Tracks** (`data/tracks.db`): every track seen twice with its path and P; tracks under P 0.2 aren't logged.
+- **Learning mode** (`"learning": true` in config.json, for days after a camera change): detection and labelling go on, nothing goes public.
+- **Samples** (`samples/`): a band of the water once a minute (+ a full frame hourly). The labeller runs the rules on each, adds up to 10 likely kites from the live finder and 4 search-net spots, and saves crops to `data/candidates/`, labels in `data/kitecam.db` (0 not kite, 1 kite, 2 unsure, 3 rider, 4 wing; label finely, merge later).
+- **All-day video** (`video/`): every daylight frame of the band, hardware H.265 at QP 15, one file an hour plus a `.txt` of frame times. Oldest days go to stay under 80 GB with 30 GB free. `"video": false` in config.json stops it (no restart). For replaying days through the detector.
+- **Alerts**: one ntfy "Kiters on the water" per session (2 kite tracks within 15 min, P ≥ 0.7), "Getting busy" on +2 kites, max one per 15 min. Bora gets the kite count once a minute. `camwatch.py` sends a private alert if no sample is saved for 10 min in daylight.
+- **Wind** (`data/wind.db`): BOM observations every 10 min, **LAN only**: BOM's terms don't allow showing it publicly.
 
-## Kite model
+## Models
 
-`/srv/kitecam/models/kite.onnx` (not in git): a small CNN on the 64×64 crop minus its median colour (`finder.prep`), run with `cv2.dnn` at ~4 ms per crop. A new model file is picked up live, without a restart.
-
-It's trained on the laptop with `kitecam/train/train.py`. The mise tasks in `mise.toml` run from anywhere in the repo:
+Trained on the laptop (Apple M1). One training at a time and at most two replays, or the laptop runs out of memory. Data and experiments live in `~/kitecam-data/`, outside the repo.
 
 | Task | Does |
 |---|---|
-| `mise run setup` | installs the training packages into `.venv` (runs automatically) |
-| `mise run sync` | copies labels and crops from the Jetson to `~/kitecam-data/`, outside the repo |
-| `mise run check <day>` | trains without that day and shows how the model does on it |
-| `mise run train` | trains on every labelled day |
-| `mise run video <day> [HH]` | copies a day (or one hour) of the all-day video to `~/kitecam-data/video/` |
-| `mise run replay [source…]` | replays the `data/recordings/` captures (the green public boxes burnt into them are painted out), or hours of the all-day video (`~/kitecam-data/video/<day>`, `--from`/`--to` HH:MM), through the live detector with other rule settings, or with two models (`--model` twice). `--sheets DIR --kites` saves pictures of the boxed tracks |
-| `mise run deploy` | makes the trained model live (asks first; atomic, keeps `kite.prev.onnx`) |
-| `mise run rollback` | goes back to the previous model |
-| `mise run retrain` | sync, train, deploy |
+| `mise run sync` | labels, crops and DBs from the Jetson to `~/kitecam-data/` |
+| `mise run train` / `check <day>` | train the CNN on all labels / without one day, to test on it |
+| `mise run video <day> [HH]` | copy video (~2.3 GB an hour) for replays |
+| `mise run replay …` | replay video through the live detector, comparing models |
+| `mise run deploy` / `rollback` | make a model live (keeps `kite.prev.onnx`) / go back |
 
-The Jetson's address goes in an untracked `mise.local.toml` at the repo root (`KITECAM_HOST`, optional `KITECAM_SSH_OPTS`).
+The Jetson's address goes in an untracked `mise.local.toml` (`KITECAM_HOST`).
 
-Compare live settings with `mise run replay` before changing them. Held out by day, the model still needs more kite days: trained on one day it can keep most of another day's kites or only half, depending on the day.
+**Live now:** CNN r9 (`cbf10bea`, 15 Dec 2026): all labels (~3,800 kites) plus mined not-kite crops, including 263 racing-dinghy sails. Search net v3 (old-lens data).
+
+**Picking a version.** Newer isn't automatically better. Before a deploy:
+1. Train a copy that holds out the newest labels and compare it with the live model on them (kites kept, not-kites passed at P ≥ 0.7).
+2. Replay new-lens video next to the live model: a sailboat hour, a quiet hour and a kite hour. Count clips, then look at the frames of every clip that differs.
+3. Deploy only if it's no worse on boats and not clearly worse on kites.
+
+Lessons so far:
+- More kite labels made r8 box green spinnakers. Mining that model's own high scores on a kite-free sailboat hour as not-kite (r9) fixed it without losing kites.
+- Mine only what's on the water. Something in open sky may be a kite: ask before calling it not-kite.
+- Labels on new days, light and boat traffic teach far more than more of the same.
 
 ## Configuration
 
-`kitecam/water.json` (in git, pixel coordinates only). Both services reload it when it changes; no restart needed.
+`kitecam/water.json` (in git, pixels only; both services reload it): `polygon` (search area: the water plus a strip of sky above the far shore), `valid_from` (last camera move), `zones` (pier / middle / shore by x), `areas` (west beach, kiddie pool). After moving the camera: redraw the area, set `valid_from`, redo `CROP_H`/`CROP_W`/`PRIVATE`/`ROTATE_DEG` in `app.py` and `VIEW_SCALE` in `finder.py`, and turn on learning mode until the models are retrained.
 
-- `polygon`: the search area. It follows the curved horizon with 10–25 px of sky (kites fly above the far shore), about 25 px more on the left for kites flying high on very windy days, and stays ~10 px clear of rooftops and the beach fence. On the left it starts just right of the pier's tip (the tip and its walkway were dropped: people, not kites). Left of the crenellated chimney it reaches down to just above the crenellations. On the right it continues past the chimneys: above the chimney tops to a solid block (x 1882), then under that block to x 2000, down to just above the near roof, with one more chimney cut out. The public view ends at that block (x 1880, the neighbour's balcony slab): kites further right count for tracks and notifications but get no public box or clip. It was marked by hand on `/area.jpg` (a 2× retina screenshot: 2 screenshot px per sensor px; the cyan zone lines at x 850 and 1410 give the offset).
-- `valid_from`: time of the last camera move; older frames are ignored.
-- `zones`: pier / middle / shore, left to right, by x position, for "how far upwind".
-- `areas`: named regions that may overlap the zones; context, not identity. West beach is the far water where foilers ride: from mid-bay (x 1150) out past the chimneys (x 1890), from just above the sandbar (left out) to above the horizon. The kiddie pool is the locals' name for all the nearby water, the far left included (the pier, middle and shore zones are all kiddie pool; west beach is further out). It's marked `"rest": true`, meaning whatever water is in no other area, so it has no polygon of its own. A kite flies 20–30 m above its rider and shows higher in the frame, so a kiter in the kiddie pool often appears against west beach.
-
-After moving the camera: redraw the area, set `valid_from`, and redo `CROP_H`/`CROP_W` and `PRIVATE` in `app.py`.
-
-`/srv/kitecam/config.json` (on the Jetson only, never in git, because it names the spot):
+`/srv/kitecam/config.json` (Jetson only, never in git; read every 30 s or on use):
 
 | Key | What |
 |---|---|
-| `wind` | feed URL, station WMO id, name |
-| `location` | lat/lon for sunrise and sunset |
-| `links` | public footer links: label + URL |
-| `ntfy` | `topic`, `url` of the public page, optional `server`; without it, no notifications |
-| `bora` | `token`, `spot`, optional `url`; without them, nothing goes to Bora |
+| `wind` | BOM feed URL, station id, name |
+| `location` | lat/lon for daylight times |
+| `links` | public footer links |
+| `ntfy` | `topic`, `url`, optional `server`; `alert_topic` for the private camera alert |
+| `bora` | `token`, `spot`, optional `url` |
+| `learning` | `true`: nothing goes public |
+| `video` | `false`: all-day video off |
 
-## Deploy and test
+## Deploy
 
-1. Commit on the laptop with the GitHub noreply address (`git -c user.email=<id>+<user>@users.noreply.github.com commit ...`; GitHub rejects a private one), then push.
-2. On the Jetson: `git fetch -q https://github.com/<owner>/<repo>.git +main:refs/remotes/origin/main && git merge --ff-only origin/main`.
-3. `sudo systemctl restart onlycams-server` and/or `kitecam-labeler`. After a camera-server restart, detection resumes after ~75–90 s.
-4. Test risky changes first on a copy under `/tmp` on the Jetson: import the module and use Flask's test client (`environ_base={"REMOTE_ADDR": ...}`; add the `CF-Connecting-IP` header to act as a visitor from the internet), or replay `data/recordings/` through the finder. Clean up `/tmp` afterwards.
+1. Commit with the GitHub noreply address (`git -c user.email=<id>+<user>@users.noreply.github.com commit …`), push.
+2. On the Jetson: `git fetch -q https://github.com/<owner>/<repo>.git +main:refs/remotes/origin/main && git merge -q --ff-only origin/main`.
+3. Restart `kitecam-labeler` freely; restart the camera server only with the sequence under [Platform](#platform). Detection resumes ~75–90 s later.
+4. Test risky changes first: Flask's test client on a copy of the DB, or a replay.
 
 ## Operations, security, privacy
 
-- Ports 22, 5000 and 5001 listen on the LAN only; the only path from the internet is the tunnel. Confirm the router has no port forwards.
-- cloudflared comes from Cloudflare's apt repo, so `apt upgrade` updates it (the unit keeps `--no-autoupdate`). A rollback binary is at `/usr/local/lib/cloudflared-2024.2.0`.
-- Ubuntu 18.04 is past standard support. Ubuntu Pro (free for personal use) would add ESM security updates; it isn't attached yet.
-- The camera server uses ~30% of one core with detection running.
-- Labels are the valuable data: back up `data/kitecam.db` and `data/candidates/` off the Jetson.
-- Privacy: the public crop stops above a neighbour's rooftop terrace and at the neighbour's balcony slab on the right (x 1880). Right of the chimneys, below the roofline, the public view is blurred (`PRIVATE` in `app.py`). Kites and riders are a few pixels, so nobody is identifiable. Clips are deleted after 7 days. Training frames, labels, tracks and wind stay on the Jetson. Recognising friends by kite colour would publish when they're at the beach, so keep that LAN-only or ask them.
+- Ports 22, 5000, 5001 are LAN only; the tunnel is the only way in from the internet. No router port forwards.
+- cloudflared updates with `apt upgrade`; a rollback binary is in `/usr/local/lib/`.
+- Ubuntu 18.04 is past standard support; Ubuntu Pro (ESM) isn't attached.
+- Labels are the valuable data: `mise run sync` keeps a copy on the laptop.
+- Privacy: the public crop and the blurred `PRIVATE` block keep neighbours' terraces out. Kiters are a few pixels, not identifiable. Clips go after 7 days. Samples, labels, tracks and wind stay on the Jetson. Recognising friends by kite colour would publish when they're out: keep that LAN-only or ask them.
 
 ## Working agreements
 
 - Don't break the public page; make changes additive.
 - Don't upgrade the OS or JetPack, or replace the system Python.
-- Ask before long or risky operations (reflashing, deleting files, large downloads) and before `sudo` beyond the routine service restarts above.
-- Never edit code directly on the Jetson; deploy as above.
-- Keep this file current after significant changes.
+- Ask before long or risky operations (reflashing, deleting data, large downloads) and before `sudo` beyond the service restarts above.
+- Never edit code on the Jetson; deploy as above.
+- Keep this file current and short.
 
 ## Next steps
 
-1. Keep labelling on different days, light and wind, including wings.
-2. After each windy day: label its kites, `mise run sync`, `mise run check <that day>` to see how the model does on a day it hasn't seen, then `mise run retrain`. Check the turned-down tracks (`kite_p` < 0.5) for real kites.
-3. A longer lens is the biggest possible recall gain. The mount is M12; a 4 mm, 8 MP lens with a 650 nm IR-cut filter (such as the WGWK-6330-A1) would make kites about 2.5× bigger. A second camera on CAM1 is the alternative. After a lens swap, redo everything in pixels (water area, zones, areas, crop, detector sizes) and relabel a few hundred kites; the old model helps sort them.
-4. Use the idle GPU: run the kite model over the whole water strip on every check, not only on the finder's crops. Run as one convolution it's ~3 GFLOP a pass, tens of ms on the GPU; TensorRT 7.1.3 and `trtexec` are installed, pycuda isn't. It needs retraining with open water as not-kite, bigger shifts, the earlier frame as input (for masts and palms), and rounds of adding what it fires on. Test it on the all-day video against the live finder first.
-5. Spot conditions: 10-minute measurements (kites per zone, share in areas, sideways speed, jumps) feed rules that show a status with its evidence, plus "what's it like now" buttons on `/preview`. Tune against the feedback and station wind, then make it public (without BOM data unless permitted). Check jumps on a recording first (maybe 2 Hz tracking). What the spot's regulars know:
-   - kites slow and staying on the right (shore zone) = launching or waiting for wind;
-   - riding the middle or reaching the pier = freeriding;
-   - big jumps = strong wind (but non-jumpers freeride in strong wind too);
-   - foilers and learners use west beach and get going in lighter wind.
-6. Optional: BOM permission to show wind publicly; Ubuntu Pro; the Jetson pushing to Cloudflare R2 so nothing inbound reaches it.
+1. Label daily until ~22 Dec 2026, then less: the queue now shows only what the model is unsure of. Retrain after busy or unusual days (boats, dusk, new light).
+2. Then switch video off (`"video": false`) and turn it on for a day when a new model needs a replay test.
+3. Retrain the search net on new-lens data, tested as a pair with the CNN.
+4. Speed: checks take ~1.5 s on the new lens; a half-resolution background for the rules finder would win most of it back.
+5. Spot conditions from tracks (kites per zone, speed, jumps) for a status line; public only without BOM data.
+6. Optional: Ubuntu Pro; pushing to Cloudflare R2 so nothing inbound reaches the Jetson.
