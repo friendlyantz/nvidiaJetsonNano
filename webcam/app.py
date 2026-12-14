@@ -125,7 +125,8 @@ BURST_KEEP_DAYS = 3
 # .txt beside it holding each frame's Unix time (the camera's ~2 fps varies).
 # Bare H.265 rather than a container, so whatever was written before a crash
 # still plays. The oldest days go first to stay under VIDEO_KEEP_GB and above
-# VIDEO_MIN_FREE_GB free.
+# VIDEO_MIN_FREE_GB free. On the narrower lens (13 Dec 2026) a day is ~20 GB.
+# "video": false in config.json turns it off (CONFIG_CHECK_S).
 # The colour conversion is on the CPU (videoconvert, ~20 ms a frame):
 # nvvidconv's own BGRx to I420 is full range, which decoders read as limited
 # range, stretching the contrast and clipping the bright sky and skyline.
@@ -154,10 +155,12 @@ PUBLIC_KITE_BOXES = True
 # boxes on the public view, no clips, and tracks are logged with kite_p
 # NULL, so the alerts, Bora and the public kite strip (which only count
 # kite_p >= 0.7) leave them out, also after learning mode ends. Each
-# sighting's P stays in the path, for checking the model later. Read every
-# LEARNING_CHECK_S, so switching needs no restart.
-LEARNING_CHECK_S = 30
-learning_cache = {"read": 0.0, "on": False}
+# sighting's P stays in the path, for checking the model later.
+# "video": false in config.json stops the all-day video (VIDEO_DIR), true or
+# leaving it out records it. Both are read every CONFIG_CHECK_S, so switching
+# needs no restart.
+CONFIG_CHECK_S = 30
+config_flags = {"read": 0.0, "learning": False, "video": True}
 # Auto-exposure takes about a minute to settle after the camera starts.
 # Comparing against a washed-out frame from then makes everything look new.
 LIVE_SETTLE_S = 60
@@ -326,7 +329,7 @@ def cameraLoop(video_capture):
         if camera_started is None:
             camera_started = time.time()
 
-        if sun.is_daylight(CONFIG_PATH):
+        if sun.is_daylight(CONFIG_PATH) and config_flag("video"):
             recorder.write(raw, time.time())
         else:
             recorder.stop()
@@ -465,7 +468,7 @@ def same_kite_clipped(chains, track):
     return False
 
 def log_track(db, track, clip, water, learn=False):
-    """learn: in learning mode, kite_p is left NULL (see LEARNING_CHECK_S)."""
+    """learn: in learning mode, kite_p is left NULL (see CONFIG_CHECK_S)."""
     path = [[round(p[0], 1)] + [int(v) for v in p[1:5]] + [round(v, 2) for v in p[5:]] for p in track["path"]]
     db.execute("INSERT INTO tracks (started, ended, hits, area, clip, path, kite_p)"
                " VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -621,21 +624,31 @@ def draw_kites(view, kites):
         if k.get("p") is not None:
             draw_label(view, percent(k["p"]), x - pad, tag_y, KITE_BGR)
 
-def learning():
-    """True in learning mode (see LEARNING_CHECK_S). An unreadable config
-    keeps the last answer."""
+def config_flag(name):
+    """config.json's "learning" or "video" (see CONFIG_CHECK_S). An
+    unreadable config keeps the last answers."""
     now = time.time()
-    if now - learning_cache["read"] >= LEARNING_CHECK_S:
-        learning_cache["read"] = now
+    if now - config_flags["read"] >= CONFIG_CHECK_S:
+        config_flags["read"] = now
         try:
             with open(CONFIG_PATH) as f:
-                on = bool(json.load(f).get("learning"))
+                cfg = json.load(f)
+            new = {"learning": bool(cfg.get("learning")), "video": bool(cfg.get("video", True))}
         except (OSError, ValueError, AttributeError):
-            on = learning_cache["on"]
-        if on != learning_cache["on"]:
-            print("learning mode on: nothing goes public" if on else "learning mode off", flush=True)
-        learning_cache["on"] = on
-    return learning_cache["on"]
+            new = {}
+        for key, on in new.items():
+            if on != config_flags[key]:
+                print({("learning", True): "learning mode on: nothing goes public",
+                       ("learning", False): "learning mode off",
+                       ("video", True): "all-day video on",
+                       ("video", False): "all-day video off (config.json)"}[key, on], flush=True)
+            config_flags[key] = on
+    return config_flags[name]
+
+
+def learning():
+    """True in learning mode."""
+    return config_flag("learning")
 
 def public_boxes(state):
     """The kites to box on the public view: none while detection isn't

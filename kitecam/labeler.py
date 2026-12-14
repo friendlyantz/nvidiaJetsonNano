@@ -20,6 +20,7 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import sqlite3
 import threading
 import time
@@ -75,6 +76,12 @@ BURST_WAIT_S = 30
 LOOP_FRAME_MS = 250   # double speed, like the public clips
 LOOP_COLOURS = 64     # one palette for all frames
 LOOP_KEEP_DAYS = 7    # then the loops go (~40 KB each; the crops stay)
+# Crops nobody labelled and the minute samples go after KEEP_DAYS (together
+# ~0.5-0.9 GB a day on the narrower lens, nothing else removes them).
+# Labelled crops stay: they're the training data (and mise run sync copies
+# them to the laptop). The frames table keeps its rows, so a sample is never
+# checked twice.
+KEEP_DAYS = 30
 # To tell what's new, the previous sample must be about a minute old.
 MAX_GAP_S = 150
 PAGE_SIZE = 48
@@ -229,6 +236,29 @@ def prune_loops():
                 os.remove(path)
             except OSError:
                 pass
+
+
+def prune_old():
+    """Delete unlabelled crops (and their rows) and sample days older than KEEP_DAYS."""
+    cutoff = datetime.date.today() - datetime.timedelta(days=KEEP_DAYS)
+    with db_lock, closing(connect()) as conn:
+        rows = conn.execute("SELECT id, crop, prev_crop FROM candidates WHERE label IS NULL AND taken < ?",
+                            (cutoff.strftime("%Y-%m-%d"),)).fetchall()
+        for _, crop, prev in rows:
+            for path in (crop, prev, crop and loop_path(crop)):
+                try:
+                    if path:
+                        os.remove(path)
+                except OSError:
+                    pass
+        conn.executemany("DELETE FROM candidates WHERE id = ?", [(r[0],) for r in rows])
+        conn.commit()
+    days = [d for d in os.listdir(SAMPLES_DIR)
+            if re.match(r"^\d{4}-\d{2}-\d{2}$", d) and d < cutoff.strftime("%Y-%m-%d")]
+    for d in days:
+        shutil.rmtree(os.path.join(SAMPLES_DIR, d), ignore_errors=True)
+    if rows or days:
+        print("pruned %d unlabelled crops and %d sample days before %s" % (len(rows), len(days), cutoff), flush=True)
 
 
 def taken_at(path):
@@ -411,6 +441,7 @@ def scan_forever():
             if pruned != datetime.date.today():
                 pruned = datetime.date.today()
                 prune_loops()
+                prune_old()
         except Exception:
             traceback.print_exc()
         time.sleep(SCAN_EVERY_S)
