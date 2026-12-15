@@ -123,11 +123,12 @@ def message(kind, recent, cfg):
     url = cfg.get("url", "").rstrip("/")
     n = peak(recent)
     if kind == "busy":
-        msg = {"title": "Getting busy", "message": "Up to %d kites at once now." % n}
+        # "detected": the camera misses some, so the count is a floor, not "up to".
+        msg = {"title": "Getting busy", "message": "%d kites detected at once." % n}
     else:
         msg = {"title": "Kiters on the water",
-               "message": ("A kiter is out (seen in the last %d minutes)." % (WINDOW_S // 60)
-                           if n <= 1 else "Up to %d kites at once in the last %d minutes." % (n, WINDOW_S // 60))}
+               "message": ("1 kite detected in the last %d minutes." % (WINDOW_S // 60)
+                           if n <= 1 else "%d kites detected at once in the last %d minutes." % (n, WINDOW_S // 60))}
     if url:
         msg["click"] = url + "/"
         clips = [t[2] for t in recent if t[2]]
@@ -195,7 +196,7 @@ if __name__ == "__main__":
     config_path = os.environ.get("KITECAM_CONFIG", "/srv/kitecam/config.json")
     if len(sys.argv) == 3 and sys.argv[1] == "--test":
         cfg = dict(config(config_path) or {}, topic=sys.argv[2])
-        msg = {"title": "Kiters on the water (test)", "message": "Up to 3 kites at once in the last 15 minutes."}
+        msg = {"title": "Kiters on the water (test)", "message": "3 kites detected at once in the last 15 minutes."}
         if cfg.get("url"):
             msg["click"] = cfg["url"].rstrip("/") + "/"
         send(cfg, msg)
