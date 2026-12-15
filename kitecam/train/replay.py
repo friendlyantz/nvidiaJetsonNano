@@ -4,7 +4,8 @@ compare rule settings or models before changing them live.
 
 Runs on the laptop: mise run replay [SOURCE ...] (mise.toml at the repo
 root). --sheets DIR also saves pictures; --model twice or more compares
-models under the live rule. A source is either
+models under the live rule; --clips lists every clip the public page would
+get, by webcam/app.py's rules. A source is either
 
 - a /stream recording folder, as `mise run sync` copies to
   ~/kitecam-data/recordings: frames NNNN.jpg of the public view at 2 fps and
@@ -19,6 +20,10 @@ models under the live rule. A source is either
   day. The video is the raw band the detector saw, so nothing is painted out.
 
 The model is ~/kitecam-data/models/kite.onnx, the one `mise run train` writes.
+
+Video from before the narrower lens (13 Dec 2026) and the /stream
+recordings show the first view: finder's sizes (VIEW_SCALE) no longer fit
+them, so only new-lens video gives numbers that mean anything now.
 
 For each source and setting it prints how much of the time a kite was
 boxed, the kite tracks, clips and turned-down tracks, and how many crops the
@@ -46,13 +51,22 @@ import finder  # noqa: E402
 import notify  # noqa: E402
 
 WATER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "water.json")
-# The public view in the full frame (webcam/app.py's CROP_W and CROP_H). The
-# /stream recordings are this view.
+# The public view in the full frame: the first view's, which the /stream
+# recordings show, and the narrower lens's (webcam/app.py's CROP_W, CROP_H).
 VIEW_X, VIEW_Y, VIEW_W, VIEW_H = 520, 960, 1360, 365
+VIDEO_VIEW = (175, 782, 3197, 1593)
 VIDEO_NAME = re.compile(r"_band_(\d+)_(\d+)\.h265$")
-CHECK_S = 0.95                    # the live loop checks about once a second
-CLIP_MIN_HITS, CLIP_MIN_P = 4, 0.7  # as in webcam/app.py
+# Every frame of the ~2 fps video. Live checks are ~1.5 s apart on the
+# narrower lens (CPU time), so a replay sees somewhat more than live did.
+CHECK_S = 0.45
 GAP_S = 2.5                       # a track unseen this long, then seen again: a gap it bridged
+# webcam/app.py's clip rules; keep them in step. A clip needs CLIP_MIN_HITS
+# sightings over CLIP_MIN_S, P >= CLIP_MIN_P, half its path in the public
+# view and finder.MIN_MOVE_PX of movement, and one kite gets one clip per
+# CLIP_SAME_KITE_S (a track starting within CLIP_CHAIN_S and CLIP_CHAIN_PX
+# of where another ended is the same kite).
+CLIP_MIN_HITS, CLIP_MIN_S, CLIP_MIN_P = 4, 3.0, 0.9
+CLIP_CHAIN_S, CLIP_CHAIN_PX, CLIP_SAME_KITE_S = 30, finder.px(200), 180
 
 # The first is the comparison for the others. kite_p is the bar for a box
 # (finder.KITE_P); clips keep their own.
@@ -137,7 +151,7 @@ class Video:
         def clock(hhmm):
             return time.mktime(time.strptime(day + hhmm, "%Y-%m-%d %H:%M")) if hhmm and day else None
         self.start, self.end = clock(start), clock(end)
-        self.view = (VIEW_X, VIEW_Y, VIEW_X + VIEW_W, VIEW_Y + VIEW_H)
+        self.view = VIDEO_VIEW
 
     def __str__(self):
         picked = self.picked()
@@ -248,9 +262,33 @@ class Replay:
             n_in_view = sum(in_view(p[1] + p[3] / 2, p[2] + p[4] / 2) for p in tr["path"])
             tracks.append({"first": tr["first"], "last": tr["last"], "hits": tr["hits"],
                            "p": finder.track_p(tr), "path": tr["path"], "kite": finder.is_kite(tr),
-                           "clip": tr["hits"] >= CLIP_MIN_HITS and finder.is_kite(tr, CLIP_MIN_P)
-                           and 2 * n_in_view >= len(tr["path"])})
+                           "in_view": 2 * n_in_view >= len(tr["path"])})
         return {"checks": checks, "boxed": boxed, "scored": scored, "tracks": tracks}
+
+
+def clips(tracks, clip_p=CLIP_MIN_P):
+    """The tracks that would get a public clip, in the order they ended."""
+    chains, out = [], []   # chains: [end time, end x, end y, last clip time] per kite
+    for t in sorted(tracks, key=lambda t: t["last"]):
+        path = t["path"]
+        if not (t["hits"] >= CLIP_MIN_HITS and path[-1][0] - path[0][0] >= CLIP_MIN_S and (t["p"] or 0) >= clip_p
+                and t["in_view"] and finder.moved(path) >= finder.MIN_MOVE_PX):
+            continue
+        first, last = path[0], path[-1]
+        sx, sy = first[1] + first[3] / 2.0, first[2] + first[4] / 2.0
+        end = [last[0], last[1] + last[3] / 2.0, last[2] + last[4] / 2.0]
+        chains[:] = [c for c in chains if last[0] - c[0] <= CLIP_SAME_KITE_S + CLIP_CHAIN_S]
+        same = next((c for c in chains if 0 <= first[0] - c[0] <= CLIP_CHAIN_S
+                     and abs(sx - c[1]) <= CLIP_CHAIN_PX and abs(sy - c[2]) <= CLIP_CHAIN_PX), None)
+        if same is None:
+            chains.append(end + [last[0]])
+        else:
+            same[:3] = end
+            if last[0] - same[3] < CLIP_SAME_KITE_S:
+                continue
+            same[3] = last[0]
+        out.append(t)
+    return out
 
 
 def same_kite(a, b, px=25):
@@ -261,7 +299,8 @@ def same_kite(a, b, px=25):
 
 
 def sheet(source, tracks, out_path):
-    """First, middle and last sighting of each track, 3x, the box in red."""
+    """First, middle and last sighting of each track, about 2x, the box in red."""
+    s = max(80, finder.px(48))   # the square cut around a sighting
     picks = [(i, t["path"][j]) for i, t in enumerate(tracks)
              for j in sorted({0, len(t["path"]) // 2, len(t["path"]) - 1})]
     pictures = source.pictures([p[0] for _, p in picks])
@@ -269,11 +308,12 @@ def sheet(source, tracks, out_path):
     for i, p in picks:
         view, ox, oy = pictures[p[0]]
         cx, cy = p[1] + p[3] // 2 - ox, p[2] + p[4] // 2 - oy
-        x0 = min(max(cx - 40, 0), view.shape[1] - 80)
-        y0 = min(max(cy - 40, 0), view.shape[0] - 80)
-        img = cv2.resize(view[y0:y0 + 80, x0:x0 + 80], (240, 240), interpolation=cv2.INTER_NEAREST)
-        bx, by = (p[1] - ox - x0) * 3, (p[2] - oy - y0) * 3
-        cv2.rectangle(img, (bx - 6, by - 6), (bx + p[3] * 3 + 6, by + p[4] * 3 + 6), (0, 0, 255), 1)
+        x0 = min(max(cx - s // 2, 0), view.shape[1] - s)
+        y0 = min(max(cy - s // 2, 0), view.shape[0] - s)
+        img = cv2.resize(view[y0:y0 + s, x0:x0 + s], (240, 240), interpolation=cv2.INTER_AREA)
+        k = 240.0 / s
+        bx, by = int((p[1] - ox - x0) * k), int((p[2] - oy - y0) * k)
+        cv2.rectangle(img, (bx - 6, by - 6), (bx + int(p[3] * k) + 6, by + int(p[4] * k) + 6), (0, 0, 255), 1)
         cv2.rectangle(img, (0, 214), (240, 240), (0, 0, 0), -1)
         text = "#%d %s %dx%d s%.1f" % (i, when(p[0]), p[3], p[4], p[5]) + (" p%.2f" % p[6] if len(p) > 6 else "")
         cv2.putText(img, text, (4, 232), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (255, 255, 255), 1, cv2.LINE_AA)
@@ -301,6 +341,9 @@ def main():
     ap.add_argument("--to", dest="end", metavar="HH:MM", help="video only: stop at this time of day")
     ap.add_argument("--sheets", help="save a picture of each added or lost kite track in this folder")
     ap.add_argument("--kites", action="store_true", help="with --sheets, also every kite track of each run")
+    ap.add_argument("--clips", action="store_true",
+                    help="list every clip the public page would get (with --sheets, a picture of them too)")
+    ap.add_argument("--clip-p", type=float, default=CLIP_MIN_P, help="the clips' P bar (webcam/app.py CLIP_MIN_P)")
     args = ap.parse_args()
     if args.sheets:
         os.makedirs(args.sheets, exist_ok=True)
@@ -331,8 +374,16 @@ def main():
                   " at once %d, clips %2d, turned down %2d, crops/check %.1f"
                   % (label, 100.0 * r["boxed"] / max(r["checks"], 1), r["checks"], len(kites),
                      lengths[len(lengths) // 2], gaps, notify.peak(counted),
-                     sum(t["clip"] for t in r["tracks"]), len(r["tracks"]) - len(kites),
+                     len(clips(r["tracks"], args.clip_p)), len(r["tracks"]) - len(kites),
                      r["scored"] / max(r["checks"], 1)), flush=True)
+            if args.clips:
+                shown = clips(r["tracks"], args.clip_p)
+                for i, t in enumerate(shown):
+                    p = t["path"][0]
+                    print("      clip #%d: %s, %d s, %d hits, P %.2f, from x %d y %d"
+                          % (i, when(t["first"]), t["last"] - t["first"], t["hits"], t["p"] or 0, p[1], p[2]))
+                if shown and args.sheets:
+                    sheet(source, shown, os.path.join(args.sheets, file_name(source.name, label, "clips")))
             if args.sheets and args.kites and kites:
                 sheet(source, kites, os.path.join(args.sheets, file_name(source.name, label, "kites")))
             if base is None:

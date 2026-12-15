@@ -102,29 +102,61 @@ camera frame (levelled)
 
 ## Models
 
-Trained on the laptop (Apple M1). One training at a time and at most two replays, or the laptop runs out of memory. Data and experiments live in `~/kitecam-data/`, outside the repo.
+Trained on the laptop (Apple M1). One training at a time and at most two replays, or the laptop runs out of memory. The data lives outside the repo, which is public, because the crops show the spot:
 
-| Task | Does |
+| `~/kitecam-data/` | What |
 |---|---|
-| `mise run sync` | labels, crops and DBs from the Jetson to `~/kitecam-data/` |
-| `mise run train` / `check <day>` | train the CNN on all labels / without one day, to test on it |
-| `mise run video <day> [HH]` | copy video (~2.3 GB an hour) for replays |
-| `mise run replay …` | replay video through the live detector, comparing models |
-| `mise run deploy` / `rollback` | make a model live (keeps `kite.prev.onnx`) / go back |
+| `kitecam.db`, `candidates/` | labels and crops, copied from the Jetson by `mise run sync` |
+| `mined/easy/<name>/` | mined not-kites from quiet water (fixed spots: masts, buildings, palms) |
+| `mined/hard/<name>/` | mined boats and sails, drawn as their own 15% of training (`train.py` `HARD_SHARE`) |
+| `mined-aside/` | crops taken out of `mined/` on review (birds, sky, maybe-kites); never trained on |
+| `models/live.onnx` | a copy of the live model (`mise run live`) |
+| `video/<day>/` | hours of the all-day video (`mise run video`) |
+
+| Task (from anywhere in the repo) | Does |
+|---|---|
+| `mise run sync` | labels, crops and DBs from the Jetson |
+| `mise run live` | copies the live model to `models/live.onnx` |
+| `mise run video DAY [HH]` | copies a day or an hour of video (~2.3 GB an hour) |
+| `mise run mine VIDEO --out DIR [--from --to]` | mines a kite-free stretch as not-kite crops, with a review sheet |
+| `mise run train [--hold FROM TO --compare MODEL --out PATH]` | trains on every label plus `mined/`; with `--hold`, leaves a stretch out and scores it |
+| `mise run replay VIDEO --model A --model B --clips [--sheets DIR]` | replays video through the live detector, listing each model's public clips |
+| `mise run deploy [MODEL]` / `rollback` | makes a model live (keeps `kite.prev.onnx`) / goes back |
+| `mise run retrain` | sync + train; never deploys |
 
 The Jetson's address goes in an untracked `mise.local.toml` (`KITECAM_HOST`).
 
-**Live now:** CNN r10b (`bd520289`, 15 Dec 2026): all labels (~3,800 kites) plus mined not-kite crops, with 492 mined sails (racing dinghies, a sailing school, the moored fleet) drawn as 15% of training on their own, so they aren't lost among ~77,000 easy not-kites. Search net v3 (old-lens data).
+**Live now:** CNN r10b (`bd520289`, 15 Dec 2026): all labels (~3,800 kites) plus 2,604 easy and 492 hard mined not-kites (racing dinghies, a sailing school, the moored fleet). Search net v3 (old-lens data).
 
-**Picking a version.** Newer isn't automatically better. Before a deploy:
-1. Train a copy that holds out the newest labels and compare it with the live model on them (kites kept, not-kites passed at P ≥ 0.7).
-2. Replay new-lens video next to the live model: a sailboat hour, a quiet hour and a kite hour. Count clips, then look at the frames of every clip that differs.
-3. Deploy only if it's no worse on boats and not clearly worse on kites.
+### Retraining, step by step
+
+Retrain after a day with a new kind of mistake (boats boxed, kites missed) or a few hundred new labels. Only the last step touches the live system.
+
+1. **Label** on `:5001/`: tap the kites, Save. On boat days also open **sure kites** and tap any sails.
+2. **Copy** the labels and the live model: `mise run sync`, `mise run live`.
+3. **Mine the mistakes**, if the live model boxed boats or other things. This needs a stretch when nobody was kiting, confirmed by someone who watched (mining can only say "not kite", so never guess). Copy it (`mise run video 2026-12-15 10`), then mine the first half and keep the second half for testing:
+
+   `mise run mine ~/kitecam-data/video/2026-12-15/100000_band_0_800.h265 --to 10:30 --out ~/kitecam-data/mined/hard/2026-12-15-dinghies`
+
+   Open the sheet it writes beside the folder (`2026-12-15-dinghies.jpg`, numbers in `.txt`). Move anything that isn't a boat or a fixed spot (birds, buildings, any shape in open sky: a far kite looks like that) to `~/kitecam-data/mined-aside/`.
+4. **Train a test model** that leaves out the newest labels, and score it next to the live model on them:
+
+   `mise run train --hold 2026-12-15T10:30 2026-12-16T00:00 --compare ~/kitecam-data/models/live.onnx --out ~/kitecam-data/models/test.onnx`
+
+   In the tables, kites called kite at P ≥ 0.9 shouldn't drop and not-kites passed shouldn't rise.
+5. **Replay** the test model against the live one on video it wasn't trained on: the held-out half of the boat stretch, a kite session and quiet water.
+
+   `mise run replay ~/kitecam-data/video/2026-12-15/100000_band_0_800.h265 --from 10:30 --model ~/kitecam-data/models/live.onnx --model ~/kitecam-data/models/test.onnx --clips --sheets ~/kitecam-data/sheets`
+6. **Look** at the pictures in `--sheets` for every clip that differs. A count can't tell a sail from a kite.
+7. **Train the final model** on everything: `mise run train` (writes `~/kitecam-data/models/kite.onnx`).
+8. **Deploy, with the maintainer's OK**: `mise run deploy`. The detector and the labelling queue pick it up within a minute; `mise run rollback` undoes it. Update **Live now** above.
+
+Deploy only if it's no worse on boats and not clearly worse on kites. Video from before 13 Dec 2026 and the `/stream` recordings show the old lens: their numbers no longer mean anything.
 
 Lessons so far:
-- More kite labels made r8 box green spinnakers. Mining that model's own high scores on a kite-free sailboat hour as not-kite (r9) fixed it without losing kites. A sailing school's dinghies the next day needed the same (r10).
+- More kite labels made r8 box green spinnakers. Mining that model's own high scores on a kite-free race hour (r9) fixed it without losing kites; a sailing school's dinghies the next day needed the same (r10).
 - Giving mined sails their own share of training (r10b) cut false clips most, but costs far kites: a dial to test, not a free win.
-- Mine only what's on the water. Something in open sky may be a kite: ask before calling it not-kite.
+- Mine only what's on the water. A shape in open sky may be a kite: ask before calling it not-kite.
 - Labels on new days, light and boat traffic teach far more than more of the same.
 
 ## Configuration

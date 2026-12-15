@@ -57,6 +57,12 @@ deploy)
     md5 -q "$model"
     echo "live: the detector loads it at its next check (daylight only)"
     ;;
+live)
+    # A copy of the live model, to compare candidates with and to mine with.
+    mkdir -p "$DATA/models"
+    scp -q ${OPTS[@]+"${OPTS[@]}"} "$KITECAM_HOST:$MODELS/kite.onnx" "$DATA/models/live.onnx"
+    md5 -q "$DATA/models/live.onnx" 2>/dev/null || md5sum "$DATA/models/live.onnx"
+    ;;
 rollback)
     ssh_jetson "cd $MODELS && cp kite.prev.onnx kite.onnx.new && mv kite.onnx.new kite.onnx && echo 'back to the previous model'"
     ;;
@@ -72,7 +78,7 @@ video)
     ls -lh "$DATA/video/$day"
     ;;
 *)
-    echo "usage: $0 sync | deploy [model.onnx] | rollback | video YYYY-MM-DD [HH]" >&2
+    echo "usage: $0 sync | live | deploy [model.onnx] | rollback | video YYYY-MM-DD [HH]" >&2
     exit 2
     ;;
 esac

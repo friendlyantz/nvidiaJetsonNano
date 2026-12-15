@@ -2,10 +2,14 @@
 # the exported model, with its own Python 3.6 and OpenCV. From anywhere in
 # the repo:
 #
-#   mise run retrain           sync + train + deploy (asks before deploying)
-#   mise run check 2026-12-07  how a model trained without that day does on it
-#   mise run rollback          back to the previous live model
-#   mise run video 2026-12-08  copy a day of the all-day video (~12 GB)
+# The README's "Retraining, step by step" says how they fit together.
+#
+#   mise run retrain           sync + train (never deploys: test first)
+#   mise run live              copy the live model to ~/kitecam-data/models/live.onnx
+#   mise run video 2026-12-15 10   copy an hour of the all-day video (~2.3 GB)
+#   mise run mine VIDEO --out DIR  mine a kite-free stretch as not-kite crops
+#   mise run replay VIDEO --model A --model B --clips   compare models' clips
+#   mise run deploy MODEL      make a model live; mise run rollback to undo
 #
 # The Jetson's address goes in mise.local.toml here (not in git); see
 # kitecam/train/jetson.sh.
@@ -37,6 +41,17 @@ depends = ["setup"]
 dir = "{{config_root}}/kitecam/train"
 run = "python train.py --test-day"
 
+[tasks.live]
+description = "Copy the live model from the Jetson to ~/kitecam-data/models/live.onnx"
+dir = "{{config_root}}/kitecam/train"
+run = "./jetson.sh live"
+
+[tasks.mine]
+description = "Mine a kite-free stretch of video as not-kite crops: mise run mine VIDEO.h265 --out ~/kitecam-data/mined/hard/NAME [--from HH:MM --to HH:MM]"
+depends = ["setup"]
+dir = "{{config_root}}/kitecam/train"
+run = "python mine.py"
+
 [tasks.replay]
 description = "Replay /stream recordings or all-day video through the live detector: mise run replay [folder | .h265 | video day] [--model A --model B] [--from HH:MM --to HH:MM]"
 depends = ["setup"]
@@ -44,13 +59,13 @@ dir = "{{config_root}}/kitecam/train"
 run = "python replay.py"
 
 [tasks.train]
-description = "Train on every labelled day; writes ~/kitecam-data/models/kite.onnx"
+description = "Train on every label plus ~/kitecam-data/mined; writes ~/kitecam-data/models/kite.onnx"
 depends = ["setup"]
 dir = "{{config_root}}/kitecam/train"
 run = "python train.py"
 
 [tasks.deploy]
-description = "Make the trained model live on the Jetson (and the public page)"
+description = "Make a model live on the Jetson (and the public page): mise run deploy [MODEL.onnx]"
 confirm = "Put the new model live on the public page?"
 dir = "{{config_root}}/kitecam/train"
 run = "./jetson.sh deploy"
@@ -61,5 +76,5 @@ dir = "{{config_root}}/kitecam/train"
 run = "./jetson.sh rollback"
 
 [tasks.retrain]
-description = "Sync, train on everything, then deploy"
-run = ["mise run sync", "mise run train", "mise run deploy"]
+description = "Sync, then train on everything; test before deploying (README: Retraining, step by step)"
+run = ["mise run sync", "mise run train"]
