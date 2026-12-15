@@ -83,7 +83,7 @@ camera frame (levelled)
                                                         ▼
                     kite CNN scores a crop of each spot (CPU)
                                                         ▼
-            tracker: seen over 3+ s, P ≥ 0.7, moved ≥ px(10)
+            tracker: seen over 3+ s, P ≥ 0.9, moved ≥ px(10)
                                                         ▼
                  box on the public view, clip, alerts, Bora
 ```
@@ -92,12 +92,12 @@ camera frame (levelled)
 - **Rules finder** (`finder.py`): colour or darkness standing out from a local median inside the water area, sizes scaled by `px()`.
 - **Search net** (`search.py`, `/srv/kitecam/models/search.trt`): a small fully-convolutional net, ~200 ms per check on the GPU. Trained on the old lens; the band is shrunk by `VIEW_SCALE` to match. It only suggests: the CNN and tracker still decide. Off: `LIVE_SEARCH = False` or remove the engine.
 - **Kite CNN** (`/srv/kitecam/models/kite.onnx`, `cv2.dnn`): sees a 150 px cut shrunk to 64×64. A new file is picked up live, no restart.
-- **Clips** (`data/clips/`): ≥ 4 hits over ≥ 3 s, P ≥ 0.7, moved, inside the public view; one per kite per 3 min. Kept 7 days, at most 1,000.
+- **Clips** (`data/clips/`): ≥ 4 hits over ≥ 3 s, P ≥ 0.9 (`CLIP_MIN_P`; 0.7 until sails got through on 15 Dec 2026), moved, inside the public view; one per kite per 3 min. Kept 7 days, at most 1,000.
 - **Tracks** (`data/tracks.db`): every track seen twice with its path and P; tracks under P 0.2 aren't logged.
 - **Learning mode** (`"learning": true` in config.json, for days after a camera change): detection and labelling go on, nothing goes public.
 - **Samples** (`samples/`): a band of the water once a minute (+ a full frame hourly). The labeller runs the rules on each, adds up to 10 likely kites from the live finder and 4 search-net spots, and saves crops to `data/candidates/`, labels in `data/kitecam.db` (0 not kite, 1 kite, 2 unsure, 3 rider, 4 wing; label finely, merge later).
 - **All-day video** (`video/`): every daylight frame of the band, hardware H.265 at QP 15, one file an hour plus a `.txt` of frame times. Oldest days go to stay under 80 GB with 30 GB free. `"video": false` in config.json stops it (no restart). For replaying days through the detector.
-- **Alerts**: one ntfy "Kiters on the water" per session (2 kite tracks within 15 min, P ≥ 0.7), "Getting busy" on +2 kites, max one per 15 min. Bora gets the kite count once a minute. `camwatch.py` sends a private alert if no sample is saved for 10 min in daylight.
+- **Alerts**: one ntfy "Kiters on the water" per session (2 kite tracks within 15 min, P ≥ 0.9, `notify.MIN_P`), "Getting busy" on +2 kites, max one per 15 min. Bora gets the kite count once a minute. `camwatch.py` sends a private alert if no sample is saved for 10 min in daylight.
 - **Wind** (`data/wind.db`): station observations every 10 min, and an hourly Open-Meteo forecast for a point on the water, both polled by the labeller; drawn behind the Kites out bars (`wind_bins()`, `forecast_bins()` in `app.py`). The forecast is scaled to match the station's last 3 hours, since the model reads lighter than the shore.
 
 ## Models
@@ -114,7 +114,7 @@ Trained on the laptop (Apple M1). One training at a time and at most two replays
 
 The Jetson's address goes in an untracked `mise.local.toml` (`KITECAM_HOST`).
 
-**Live now:** CNN r9 (`cbf10bea`, 15 Dec 2026): all labels (~3,800 kites) plus mined not-kite crops, including 263 racing-dinghy sails. Search net v3 (old-lens data).
+**Live now:** CNN r10b (`bd520289`, 15 Dec 2026): all labels (~3,800 kites) plus mined not-kite crops, with 492 mined sails (racing dinghies, a sailing school, the moored fleet) drawn as 15% of training on their own, so they aren't lost among ~77,000 easy not-kites. Search net v3 (old-lens data).
 
 **Picking a version.** Newer isn't automatically better. Before a deploy:
 1. Train a copy that holds out the newest labels and compare it with the live model on them (kites kept, not-kites passed at P ≥ 0.7).
@@ -122,7 +122,8 @@ The Jetson's address goes in an untracked `mise.local.toml` (`KITECAM_HOST`).
 3. Deploy only if it's no worse on boats and not clearly worse on kites.
 
 Lessons so far:
-- More kite labels made r8 box green spinnakers. Mining that model's own high scores on a kite-free sailboat hour as not-kite (r9) fixed it without losing kites.
+- More kite labels made r8 box green spinnakers. Mining that model's own high scores on a kite-free sailboat hour as not-kite (r9) fixed it without losing kites. A sailing school's dinghies the next day needed the same (r10).
+- Giving mined sails their own share of training (r10b) cut false clips most, but costs far kites: a dial to test, not a free win.
 - Mine only what's on the water. Something in open sky may be a kite: ask before calling it not-kite.
 - Labels on new days, light and boat traffic teach far more than more of the same.
 
