@@ -1238,8 +1238,7 @@ def kite_days(now):
 def wind_bins(first, n):
     """The station's wind for n strip bins from first: per bin [speed kt,
     gust kt, direction] of its latest reading, or None. BOM reports every
-    10 minutes, about one reading a bin. Shown on the public page credited
-    to the Bureau of Meteorology (the maintainer's call, 15 Dec 2026)."""
+    10 minutes, about one reading a bin."""
     out = [None] * n
     try:
         conn = sqlite3.connect("file:%s?mode=ro" % WIND_DB, uri=True, timeout=5)
