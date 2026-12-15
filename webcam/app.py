@@ -64,7 +64,13 @@ flip=0
 # offset holds through the day. JetPack 4.4 has no aeregion to meter the bay.
 # -1 since the narrower lens (13 Dec 2026): the window frame is a smaller part
 # of its picture, and at -2 the water came out at about half its old level.
-EXPOSURE_EV = -1
+# 0 since 15 Dec 2026 (the picture looked dark): at -1 the band's median luma
+# was 77-95 at midday and 55-70 in the evening, its brightest 0.5% at most
+# ~160-207, nothing clipped. A stop up brings midday to ~120; on a sunny
+# afternoon the brightest glints and white sails may clip. The kite model
+# learned from -1 crops (finder.prep takes out the overall level, not contrast),
+# so watch detection for a day or two.
+EXPOSURE_EV = 0
 GSTREAMER_PIPELINE = ('nvarguscamerasrc sensor-mode=0 exposurecompensation=%s ! video/x-raw(memory:NVMM), width=%d, height=%d, format=(string)NV12, framerate=2/1 ! nvvidconv flip-method=%d ! video/x-raw, format=(string)BGRx ! videoconvert ! video/x-raw, format=(string)BGR ! appsink wait-on-eos=false max-buffers=1 drop=True'
     % (EXPOSURE_EV, CAPTURE_W, CAPTURE_H, flip))
 # The narrower lens fitted on 13 Dec 2026 sits turned ROTATE_DEG clockwise
