@@ -92,6 +92,7 @@ camera frame (levelled)
 - **Rules finder** (`finder.py`): colour or darkness standing out from a local median inside the water area, sizes scaled by `px()`.
 - **Search net** (`search.py`, `/srv/kitecam/models/search.trt`): a small fully-convolutional net, ~200 ms per check on the GPU. Trained on the old lens; the band is shrunk by `VIEW_SCALE` to match. It only suggests: the CNN and tracker still decide. Off: `LIVE_SEARCH = False` or remove the engine.
 - **Kite CNN** (`/srv/kitecam/models/kite.onnx`, `cv2.dnn`): sees a 150 px cut shrunk to 64×64. A new file is picked up live, no restart.
+- **One kite, one box**: a near kite is 40–80 px across and often comes through as 2–4 pieces (tips, a stretch of canopy), each a kite to the CNN. Kite pieces within ~35 px of each other, whose combined box stays kite-sized (≤ ~94 px), become one candidate (`finder.merge_pieces`), so a kite is boxed, tracked, counted and clipped once.
 - **Clips** (`data/clips/`): ≥ 4 hits over ≥ 3 s, P ≥ 0.9 (`CLIP_MIN_P`; 0.7 until sails got through on 15 Dec 2026), moved, inside the public view; one per kite per 3 min. Kept 7 days, at most 1,000.
 - **Tracks** (`data/tracks.db`): every track seen twice with its path and P; tracks under P 0.2 aren't logged.
 - **Learning mode** (`"learning": true` in config.json, for days after a camera change): detection and labelling go on, nothing goes public.

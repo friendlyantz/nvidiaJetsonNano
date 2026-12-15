@@ -74,7 +74,7 @@ LIVE = dict(min_score=finder.LIVE_MIN_SCORE, min_area=finder.LIVE_MIN_AREA,
             min_long=finder.LIVE_MIN_LONG, max_long=finder.LIVE_MAX_LONG)
 SETTINGS = [
     ("live", LIVE),
-    ("before 7 Dec 18:00", dict(LIVE, keep_s=2.5, grow_px_s=0, max_speed=0, split=False, near=None)),
+    ("pieces apart", dict(LIVE, merge=False)),   # before one kite, one box (finder.merge_pieces)
 ]
 
 

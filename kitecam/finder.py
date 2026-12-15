@@ -317,6 +317,40 @@ TRACK_GAP_S = 2.5
 BOX_KEEP_S = 1.5
 # A search model spot this close to a rules candidate is that candidate.
 SEARCH_SAME_PX = px(12)
+# One kite, one box. On the narrower lens a near kite is 40-80 px across,
+# more than the rules were tuned for (6-9 px kites), so it often turns up as
+# 2-4 pieces (its tips, a stretch of canopy), each a kite to the model, which
+# boxed, tracked, counted and clipped it 2-4 times (14 Dec 2026, 16:10-16:18:
+# 41 checks with 2+ kite pieces; pieces 1-36 px apart, edge to edge). Kite
+# candidates within MERGE_GAP_PX of each other are one candidate, boxed
+# around them all, as long as that box stays within MERGE_MAX_PX (a kite's
+# size; a rider's wake further below, or a second kite, stays apart).
+MERGE_GAP_PX = px(15)
+MERGE_MAX_PX = px(40)
+
+
+def merge_pieces(found, gap=MERGE_GAP_PX, most=MERGE_MAX_PX):
+    """Candidates the model calls kites (p >= KITE_P) that sit within gap of
+    each other become one: the box around them, the best p and score."""
+    kites = [c for c in found if c.get("p", 0) >= KITE_P]
+    others = [c for c in found if c.get("p", 0) < KITE_P]
+    while True:   # again until nothing joins: a grown box can reach another
+        merged = []
+        for c in sorted(kites, key=lambda c: -c["p"]):
+            for m in merged:
+                x0, y0 = min(m["x"], c["x"]), min(m["y"], c["y"])
+                x1, y1 = max(m["x"] + m["w"], c["x"] + c["w"]), max(m["y"] + m["h"], c["y"] + c["h"])
+                apart = max(max(m["x"], c["x"]) - min(m["x"] + m["w"], c["x"] + c["w"]),
+                            max(m["y"], c["y"]) - min(m["y"] + m["h"], c["y"] + c["h"]))
+                if apart <= gap and max(x1 - x0, y1 - y0) <= most:
+                    m.update(x=x0, y=y0, w=x1 - x0, h=y1 - y0, area=m["area"] + c["area"],
+                             score=max(m["score"], c["score"]), pieces=m.get("pieces", 1) + c.get("pieces", 1))
+                    break
+            else:
+                merged.append(dict(c))
+        if len(merged) == len(kites):
+            return merged + others
+        kites = merged
 
 
 class LiveDetector:
@@ -386,9 +420,10 @@ class LiveDetector:
     def __init__(self, water_path, min_score=LIVE_MIN_SCORE, compare_s=15, min_area=LIVE_MIN_AREA,
                  min_long=LIVE_MIN_LONG, max_long=LIVE_MAX_LONG, match_px=px(40), model_path=None,
                  method=LIVE_METHOD, keep_s=TRACK_KEEP_S, grow_px_s=TRACK_GROW_PX_S, max_speed=TRACK_MAX_SPEED,
-                 split=LIVE_SPLIT, near=LIVE_NEAR, search=None):
+                 split=LIVE_SPLIT, near=LIVE_NEAR, search=None, merge=True):
         self.water_path = water_path
         self.search = search   # search.Search, or None for the rules alone
+        self.merge = merge     # one kite, one box (merge_pieces)
         self.now = 0.0
         self.method = method
         self.min_score, self.compare_s, self.match_px = min_score, compare_s, match_px
@@ -465,6 +500,8 @@ class LiveDetector:
             crops = [crop(frame, c["x"] + c["w"] // 2, c["y"] + c["h"] // 2) for c in strong]
             for c, p in zip(strong, self.model.p_kite(crops)):
                 c["p"] = round(p, 3)
+            if self.merge:
+                strong = merge_pieces(strong)
         self._track(strong, now)
         return True
 
