@@ -70,7 +70,7 @@ Made-up `?t=` values redirect to the current slot. Upload stays ~0.3 Mbit/s what
 |---|---|
 | `:5000/preview` | the view with every candidate boxed and scored, search area, zones |
 | `:5000/stream`, `:5000/tracks.json` | full-rate MJPEG; latest 50 tracks |
-| `:5001/` | labelling: tap kite / rider / wing / unsure, Save marks the rest not kite. Shows only crops the model is unsure of (P 0.02–0.98) plus 1 in 20 of the rest as a check; **show all** lists everything. **where** re-centres an off-centre kite. Review mode lists "not kite" by score |
+| `:5001/` | labelling: tap kite / rider / wing / unsure, Save marks the rest not kite. Shows only crops the model is unsure of (P 0.02–0.98) plus 1 in 20 of the rest as a check; **show all** lists everything. **sure kites** (`?sure=1`) lists the 98%+ crops pre-marked kite: tap a sail once to make it not kite, Save keeps the rest. **where** re-centres an off-centre kite. Review mode lists "not kite" by score |
 | `:5001/add` | click in a kite the finder missed |
 | `:5001/tracks` | day map of tracks, kites per zone, wind |
 
@@ -204,7 +204,9 @@ Lessons so far:
 
 1. Label daily until ~22 Dec 2026, then less: the queue now shows only what the model is unsure of. Retrain after busy or unusual days (boats, dusk, new light).
 2. Then switch video off (`"video": false`) and turn it on for a day when a new model needs a replay test.
-3. Retrain the search net on new-lens data, tested as a pair with the CNN.
-4. Speed: checks take ~1.5 s on the new lens; a half-resolution background for the rules finder would win most of it back.
-5. Spot conditions from tracks (kites per zone, speed, jumps) and wind, for a status line.
-6. Optional: Ubuntu Pro; pushing to Cloudflare R2 so nothing inbound reaches the Jetson.
+3. Retrain the search net on new-lens data, tested as a pair with the CNN. Its training and GPU-export scripts are still outside the repo, on the laptop (`~/kitecam-data/work/search`, `work/gpu`, `work/test_golive.py`, weights `v1-v4.pt`, live engine from v3): bring them into `kitecam/train/` first, as was done for the CNN.
+4. Exposure went from −1 to 0 EV on 15 Dec 2026: check a sunny afternoon's samples for clipped glints and sails, and watch detection, since models up to r10b learned from −1 crops; the next retrain mixes in labels at 0.
+5. Speed: checks take ~1.5 s on the new lens; a half-resolution background for the rules finder would win most of it back.
+6. Spot conditions from tracks (kites per zone, speed, jumps) and wind, for a status line.
+7. Open question: a public page where visitors suggest labels. Not decided; labels train the model, so it would need a review step and protection against abuse.
+8. Optional: Ubuntu Pro; pushing to Cloudflare R2 so nothing inbound reaches the Jetson.
