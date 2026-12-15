@@ -102,19 +102,27 @@
     <div class="bar" id="bar" aria-hidden="true"><div class="thumb" id="thumb"></div></div>
     <p class="hint" id="hint">Drag to look around · tap for the whole view</p>
     <p><a class="button" href="https://ko-fi.com/friendlyantz" target="_blank" rel="noopener">🍺 Buy the janitor a beer</a></p>
-    {# Running costs, in AUD. Electricity: 5-10 W at the wall; the counters
-       use the middle of that. Hours: ~40 building it, plus ~10 of
-       labelling (labelled_at times in kitecam.db, 7 Dec 2026). Upkeep:
-       ~4 hours a day at the moment, the user's figure (7 Dec 2026), counted
-       from 6 Dec. Past days: it also ran for a couple of months in 2024–25. #}
-    {% set kit_aud = 350 %}{% set watts_low = 5 %}{% set watts_high = 10 %}{% set aud_per_kwh = 0.30 %}{% set hours = 50 %}{% set beers_per_hour = 1 %}{% set upkeep_min = 240 %}{% set past_days = 60 %}
+    {# Running costs, in AUD. Equipment: the kit (A$350) and the narrower lens
+       fitted 13 Dec 2026 (A$30). Electricity: 5-10 W at the wall; the counters
+       use the middle of that. Measured 15 Dec 2026 on the board's own power
+       monitor with detection, the GPU search and the video all running: 4.2 W
+       on average (2.8-5.4), plus Wi-Fi, camera and the power supply's loss. Hours: ~40 building it, ~10 of labelling to
+       6 Dec, and 24.6 hands-on 7-9 Dec (labelled_at times in kitecam.db plus
+       the training sessions, 9 Dec 2026). Upkeep: ~4 hours a day, the maintainer's
+       figure, counted from 10 Dec. Past days: it also ran for a couple of
+       months in 2024–25. Training: the models are trained on a laptop,
+       ~26-30 W at the charger while training (measured 9 Dec), ~35 h of
+       training and replay runs to 15 Dec (estimated from the runs' files). #}
+    {% set kit_aud = 380 %}{% set watts_low = 5 %}{% set watts_high = 10 %}{% set aud_per_kwh = 0.30 %}{% set hours = 75 %}{% set beers_per_hour = 1 %}{% set upkeep_min = 240 %}{% set past_days = 60 %}{% set train_hours = 35 %}{% set train_watts = 30 %}
     <details id="costs">
         <summary>What it costs to run</summary>
         <table>
-            <tr><td>Equipment and hosting<small>Waveshare JetBot kit (Jetson Nano, Wi-Fi, camera), fan, SD card, power supply; Cloudflare hosts it for free</small></td>
+            <tr><td>Equipment<small>Waveshare JetBot kit (Jetson Nano, Wi-Fi, camera), fan, SD card, power supply, and a narrower lens</small></td>
                 <td class="n">A${{ kit_aud }}</td></tr>
             <tr><td>Electricity<small>{{ watts_low }}–{{ watts_high }} W, {{ '%.0f' % (watts_low * 24 / 1000 * aud_per_kwh * 100) }}–{{ '%.0f' % (watts_high * 24 / 1000 * aud_per_kwh * 100) }}¢ a day</small></td>
                 <td class="n">A$<span id="power"></span><span class="sub" id="powersub"></span></td></tr>
+            <tr><td>Training electricity<small>models are trained on a laptop: ~{{ train_hours }} h of runs at ~{{ train_watts }} W so far, {{ '%.1f' % (train_hours * train_watts / 1000) }} kWh, about what the Jetson uses in {{ '%.0f' % (train_hours * train_watts / ((watts_low + watts_high) / 2 * 24)) }} days</small></td>
+                <td class="n">A${{ '%.2f' % (train_hours * train_watts / 1000 * aud_per_kwh) }}</td></tr>
             <tr><td>Engineering and training<small>beer hours: building it and hand-labelling tens of thousands of images regularly</small></td>
                 <td class="n"><span id="beers"></span><span class="sub" id="beerssub"></span> 🍺</td></tr>
         </table>
@@ -501,6 +509,7 @@
         var PAST_MS = {{ past_days }} * 86400000;     // the earlier runs, in 2024–25
         var SINCE = new Date(2026, 11, 6).getTime();  // on day and night since then
         var BEERS = {{ hours * beers_per_hour }};
+        var BEERS_SINCE = new Date(2026, 11, 10).getTime();  // hours above are counted to 9 Dec
         var BEERS_PER_MS = {{ upkeep_min }} / 60 * {{ beers_per_hour }} / 86400000;
         var ticker = null;
         var costs = document.getElementById('costs');
@@ -513,7 +522,7 @@
         function tick() {
             var now = Date.now(), power = (PAST_MS + now - SINCE) * AUD_PER_MS;
             digits('power', power, 7);
-            digits('beers', BEERS + (now - SINCE) * BEERS_PER_MS, 6);
+            digits('beers', BEERS + Math.max(0, now - BEERS_SINCE) * BEERS_PER_MS, 6);
         }
         function ticking() {
             clearInterval(ticker);
