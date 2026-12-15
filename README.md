@@ -208,5 +208,4 @@ Lessons so far:
 4. Exposure went from −1 to 0 EV on 15 Dec 2026: check a sunny afternoon's samples for clipped glints and sails, and watch detection, since models up to r10b learned from −1 crops; the next retrain mixes in labels at 0.
 5. Speed: checks take ~1.5 s on the new lens; a half-resolution background for the rules finder would win most of it back.
 6. Spot conditions from tracks (kites per zone, speed, jumps) and wind, for a status line.
-7. Open question: a public page where visitors suggest labels. Not decided; labels train the model, so it would need a review step and protection against abuse.
-8. Optional: Ubuntu Pro; pushing to Cloudflare R2 so nothing inbound reaches the Jetson.
+7. Optional: Ubuntu Pro; pushing to Cloudflare R2 so nothing inbound reaches the Jetson.
