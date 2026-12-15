@@ -129,7 +129,7 @@
     </details>
     <section id="days" hidden>
         <h2>Kites out</h2>
-        <p class="key" id="key" hidden><i class="k"></i>most kites at once<i class="w"></i>wind, knots<span id="keyf"><i class="f"></i>forecast</span></p>
+        <p class="key" id="key" hidden><i class="k"></i>most kites detected at once<i class="w"></i>wind, knots<span id="keyf"><i class="f"></i>forecast</span></p>
         <div class="strip">
             <svg id="strip" role="img" tabindex="0"></svg>
             <div class="tip" id="tip" aria-live="polite" hidden></div>
@@ -308,7 +308,7 @@
         }
         function kites(n) { return n === 1 ? '1 kite' : n + ' kites'; }
         function most(peaks) { return Math.max.apply(null, [0].concat(peaks)); }
-        function none(day) { return day.peaks.length < bins() ? 'none yet' : 'none spotted'; }
+        function none(day) { return day.peaks.length < bins() ? 'none yet' : 'none detected'; }
         // A column with a 4px rounded top and a square foot.
         function bar(x, y, w, h) {
             var r = Math.min(4, w / 2, h);
@@ -360,10 +360,10 @@
             document.getElementById('credit').hidden = !wind && !ahead;
             document.getElementById('keyf').hidden = !ahead;
             document.getElementById('creditf').hidden = !ahead;
-            strip.setAttribute('aria-label', 'The most kites out at once in each ' + Math.round(days.bin / 60) +
+            strip.setAttribute('aria-label', 'The most kites detected at once in each ' + Math.round(days.bin / 60) +
                 ' minutes' + (wind ? ', and the wind' : '') + '. ' + days.days.map(function (day, r) {
                     var n = most(day.peaks), s = strongest(day.wind);
-                    return NAMES[r] + ': ' + (n ? 'up to ' + kites(n) + ' at once' : none(day)) +
+                    return NAMES[r] + ': ' + (n ? kites(n) + ' detected at once' : none(day)) +
                         (s >= 0 ? ', wind up to ' + day.wind[s][0] + ' kt.' : '.');
                 }).join(' '));
             render();
@@ -451,7 +451,7 @@
             if (!hover || hover[0] !== r || hover[1] !== i) { hover = [r, i]; render(); }
             tip.textContent = '';
             var b = document.createElement('b');
-            b.textContent = ahead ? 'forecast' : p ? kites(p) + (p > 1 ? ' at once' : '') : 'none spotted';
+            b.textContent = ahead ? 'forecast' : p ? kites(p) + ' detected' + (p > 1 ? ' at once' : '') : 'none detected';
             tip.appendChild(b);
             tip.appendChild(document.createTextNode(' · ' + NAMES[r].toLowerCase() + ' ' + clock(at) + '–' + clock(at + days.bin)));
             var split = !ahead && p && day.where ? shares(day.where[i]) : '';
