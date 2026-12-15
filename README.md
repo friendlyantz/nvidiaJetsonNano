@@ -28,7 +28,7 @@ The laptop's git repo is the source of truth. The Jetson has a checkout and only
 | Item | Fact |
 |---|---|
 | Board | Jetson Nano B01 4 GB, JetPack 4.4.1 (CUDA 10.2, TensorRT 7.1.3), Ubuntu 18.04, Python 3.6.9, OpenCV 4.1.1 with GStreamer, Flask 2.0.3 |
-| Camera | IMX219 on CAM0, full sensor 3264×2464 at ~2 fps via `nvarguscamerasrc`, `EXPOSURE_EV` −1. Narrower M12 lens since 13 Dec 2026, fitted turned 16.9° (`ROTATE_DEG`, every frame is levelled) |
+| Camera | IMX219 on CAM0, full sensor 3264×2464 at ~2 fps via `nvarguscamerasrc`, `EXPOSURE_EV` 0 (−1 until 15 Dec 2026). Narrower M12 lens since 13 Dec 2026, fitted turned 16.9° (`ROTATE_DEG`, every frame is levelled) |
 | Storage | 200 GB SD card (2018). Video ~20 GB a day, self-limited; crops and samples ~0.5–0.9 GB a day, samples and unlabelled crops deleted after 30 days |
 | Power | 5–10 W |
 | Access | SSH, key only; passwordless sudo. Login shell is zsh: keep one-liners POSIX, add `< /dev/null` to remote commands that could read stdin |
