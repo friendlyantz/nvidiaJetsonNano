@@ -532,6 +532,10 @@ def index():
     # hasn't scored yet come last, strongest first.
     review = request.args.get("review") == "1"
     show_all = request.args.get("all") == "1"
+    # ?sure=1 lists the crops the model is sure are kites (SURE_KITE_P+),
+    # newest first, each starting as a kite: a sail it's sure about is its
+    # costliest mistake (a public clip) and teaches it the most.
+    sure = request.args.get("sure") == "1" and not review
     page = max(0, request.args.get("page", 0, type=int))
     with closing(connect()) as conn:
         if review:
@@ -539,6 +543,11 @@ def index():
                 "SELECT id, taken, score, busy, kite_p, x, y, w, h, crop FROM candidates WHERE label = ?"
                 " ORDER BY kite_p IS NULL, kite_p DESC, score DESC, taken DESC LIMIT ? OFFSET ?",
                 (NOT_KITE, PAGE_SIZE, page * PAGE_SIZE)).fetchall()
+        elif sure:
+            todo = conn.execute(
+                "SELECT id, taken, score, busy, kite_p, changed, x, y, w, h, crop FROM candidates"
+                " WHERE label IS NULL AND kite_p >= ? ORDER BY taken DESC, kite_p LIMIT ?",
+                (SURE_KITE_P, PAGE_SIZE)).fetchall()
         else:
             # The model's likely kites first (P >= LIKELY_P): they're few, and
             # they're what reaches the public page, so a yes or no on each
@@ -555,6 +564,8 @@ def index():
         counts = {row[0]: row[1] for row in conn.execute(
             "SELECT IFNULL(label, -1), COUNT(*) FROM candidates GROUP BY label")}
         queued = conn.execute("SELECT COUNT(*) FROM candidates WHERE " + QUEUED).fetchone()[0]
+        sure_count = conn.execute("SELECT COUNT(*) FROM candidates WHERE label IS NULL AND kite_p >= ?",
+                                  (SURE_KITE_P,)).fetchone()[0]
         days = conn.execute(
             "SELECT substr(taken, 1, 10) AS day, COUNT(*) AS n FROM candidates"
             " WHERE label IS NULL GROUP BY day ORDER BY day DESC").fetchall()
@@ -567,12 +578,13 @@ def index():
         c["search"] = crop_file.endswith("_search.png")
     # A 10% and a 90% are equally unsure, so a page mixes the two. Shown with
     # the model's likely kites first, the real kites to tap sit together.
-    if not review:
+    if not review and not sure:
         todo.sort(key=lambda c: (c["kite_p"] is None, -(c["kite_p"] or 0)))
     for c in todo:
         c["ax"], c["ay"] = around_origin(c["cx"], c["cy"])
     return render_template("label.html", todo=todo, days=days, frames=frames,
-                           review=review, page=page, more=more, show_all=show_all,
+                           review=review, page=page, more=more, show_all=show_all, sure=sure,
+                           sure_count=sure_count,
                            queued=queued, hidden=counts.get(-1, 0) - queued,
                            sure_not=SURE_NOT_P, sure_kite=SURE_KITE_P, check_every=CHECK_EVERY,
                            around=AROUND, crop=finder.CUT, frame_w=finder.FRAME_W, frame_h=finder.FRAME_H,

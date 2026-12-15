@@ -77,12 +77,13 @@
     </style>
 </head>
 <body>
-    <h1>{% if review %}Review: marked not kite{% else %}Kite labelling{% endif %}</h1>
+    <h1>{% if review %}Review: marked not kite{% elif sure %}Sure kites: catch the mistakes{% else %}Kite labelling{% endif %}</h1>
     <p class="stats">
         Kites <b>{{ kites }}</b> · riders <b>{{ riders }}</b> · wings <b>{{ wings }}</b> · not kites <b>{{ not_kites }}</b> · unsure <b>{{ unsure }}</b>
         · to label <b>{{ unlabelled if show_all else queued }}</b>
         {% if not review %}· model sure, not shown <b>{{ 0 if show_all else hidden }}</b>
-        ({% if show_all %}<a class="nav" href="/">show only unsure</a>{% else %}<a class="nav" href="/?all=1">show all</a>{% endif %}){% endif %}
+        ({% if show_all or sure %}<a class="nav" href="/">show only unsure</a>{% else %}<a class="nav" href="/?all=1">show all</a>{% endif %})
+        · {% if sure %}sure kites <b>{{ sure_count }}</b>{% else %}<a class="nav" href="/?sure=1">sure kites <b>{{ sure_count }}</b></a>{% endif %}{% endif %}
         · frames checked <b>{{ frames[0] }}</b>{% if frames[1] %}, latest {{ frames[1][11:16] }}{% endif %}
     </p>
     {% if review %}
@@ -91,6 +92,14 @@
         corner number). Tap any kite you missed (again for rider, wing, unsure) and save; the rest
         stay as they are. A far-off dot you can't tell from its crop is better as unsure: unsure is
         left out of training.
+        <a class="nav" href="/">Back to labelling</a>
+    </p>
+    {% elif sure %}
+    <p class="help">
+        The model is {{ '%d' % (sure_kite * 100) }}%+ sure these are kites, newest first. They start
+        as kites (green): tap any that isn't one to make it not kite (tap again for rider, wing,
+        unsure). Save keeps the rest as kites. A sail it's sure about is its costliest mistake, so
+        these are worth a glance on boat days.
         <a class="nav" href="/">Back to labelling</a>
     </p>
     {% else %}
@@ -117,7 +126,7 @@
     {% if todo %}
     <div class="grid">
         {% for c in todo %}
-        {% if not review and c['kite_p'] is not none %}
+        {% if not review and not sure and c['kite_p'] is not none %}
         {% set prev_p = loop.previtem['kite_p'] if not loop.first else none %}
         {% if c['kite_p'] >= 0.5 and loop.first %}
         <p class="group">The model thinks these are kites: tap each real one.</p>
@@ -147,6 +156,8 @@
     </div>
     {% elif review %}
     <p>Nothing marked not kite{% if page > 0 %} on this page{% endif %}.</p>
+    {% elif sure %}
+    <p>No sure kites left to check.</p>
     {% else %}
     <p>Nothing to label right now. New candidates appear about a minute after each frame.</p>
     {% endif %}
@@ -178,7 +189,7 @@
         </div>
     </div>
 
-    {% if days and not review %}
+    {% if days and not review and not sure %}
     <div class="days">
         <p class="help">Sure nobody was kiting on a day? Mark all of that day's remaining candidates as not kites:</p>
         {% for d in days %}
@@ -188,9 +199,11 @@
     {% endif %}
 
     <script>
-        var STATES = ['', 'kite', 'rider', 'wing', 'unsure'];
         // In review everything is already "not kite": only send the changes.
         var REVIEW = {{ 'true' if review else 'false' }};
+        // Sure kites start as kites, and the first tap makes one not kite.
+        var SURE = {{ 'true' if sure else 'false' }};
+        var STATES = SURE ? ['kite', '', 'rider', 'wing', 'unsure'] : ['', 'kite', 'rider', 'wing', 'unsure'];
         var tiles = Array.prototype.slice.call(document.querySelectorAll('.tile'));
         function summary() {
             var k = document.querySelectorAll('.tile.kite').length;
@@ -215,6 +228,7 @@
                 setState(t, STATES[(i + 1) % STATES.length]);
             });
         });
+        if (SURE) tiles.forEach(function (t) { setState(t, 'kite'); });
         function post(url, body) {
             return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
                                 body: JSON.stringify(body) }).then(function (r) {
