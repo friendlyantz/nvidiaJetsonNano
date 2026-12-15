@@ -91,7 +91,7 @@ camera frame (levelled)
 - **Checks** run back to back while the sun is above −2°: ~1.5 s each on the new lens (`LIVE_CHECK_S` 0.5 is the floor). Rules count seconds, not checks.
 - **Rules finder** (`finder.py`): colour or darkness standing out from a local median inside the water area, sizes scaled by `px()`.
 - **Search net** (`search.py`, `/srv/kitecam/models/search.trt`): a small fully-convolutional net, ~200 ms per check on the GPU. Trained on the old lens; the band is shrunk by `VIEW_SCALE` to match. It only suggests: the CNN and tracker still decide. Off: `LIVE_SEARCH = False` or remove the engine.
-- **Kite CNN** (`/srv/kitecam/models/kite.onnx`, `cv2.dnn`): sees a 150 px cut shrunk to 64×64. A new file is picked up live, no restart.
+- **Kite CNN** (`/srv/kitecam/models/kite.onnx`, `cv2.dnn`): sees a 150 px cut shrunk to 64×64. A new file is picked up live, no restart. The shrinking happens only in the model's input (`finder.prep`). Crops are saved at the camera's full resolution (150×150 px, 64 px before 13 Dec 2026), and labelled ones are never deleted, so a retrain can use a tighter or sharper view of the same labels without relabelling.
 - **One kite, one box**: a near kite is 40–80 px across and often comes through as 2–4 pieces (tips, a stretch of canopy), each a kite to the CNN. Kite pieces within ~35 px of each other, whose combined box stays kite-sized (≤ ~94 px), become one candidate (`finder.merge_pieces`), so a kite is boxed, tracked, counted and clipped once.
 - **Clips** (`data/clips/`): ≥ 4 hits over ≥ 3 s, P ≥ 0.9 (`CLIP_MIN_P`; 0.7 until sails got through on 15 Dec 2026), moved, inside the public view; one per kite per 3 min. Kept 7 days, at most 1,000.
 - **Tracks** (`data/tracks.db`): every track seen twice with its path and P; tracks under P 0.2 aren't logged.
@@ -159,6 +159,7 @@ Lessons so far:
 - Giving mined sails their own share of training (r10b) cut false clips most, but costs far kites: a dial to test, not a free win.
 - Mine only what's on the water. A shape in open sky may be a kite: ask before calling it not-kite.
 - Labels on new days, light and boat traffic teach far more than more of the same.
+- A tighter view (the middle 96 px of each crop, kites 1.5× bigger to the model) did worse than the 150 px view when tested on 15 Dec 2026's labels: fewer kites and more false passes, with or without the old-lens labels. New-lens labels alone (two sessions) caught ~60% of that day's kites at P ≥ 0.9; with the old-lens labels, 77%. Try again once new-lens labels cover several different days.
 
 ## Configuration
 
