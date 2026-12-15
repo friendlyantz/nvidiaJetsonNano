@@ -50,7 +50,7 @@ The camera sleeps from dusk to first light (sun 6° below the horizon); the page
 
 ## Public page
 
-`/` and `/live`: the live view (refreshed every 3 s, kites boxed with the model's confidence; on phones 2.2× larger and scrollable), **Kites out** (most kites at once per 10 min, yesterday and today, each day above its station wind and gusts), **Recent kiters** (newest 3 clips), **What it costs to run**, and wind links from the config. Installs as an app; the service worker only shows "The camera can't be reached" when the page can't load.
+`/` and `/live`: the live view (refreshed every 3 s, kites boxed with the model's confidence; on phones 2.2× larger and scrollable), **Kites out** (most kites at once per 10 min, yesterday and today, in front of the station wind and the rest of today's forecast), **Recent kiters** (newest 3 clips), **What it costs to run**, and wind links from the config. Installs as an app; the service worker only shows "The camera can't be reached" when the page can't load.
 
 Only these paths answer through the tunnel (`PUBLIC_PATHS` / `PUBLIC_CLIP` in `app.py`); anything else, including new routes, is a 404 from outside:
 
@@ -98,7 +98,7 @@ camera frame (levelled)
 - **Samples** (`samples/`): a band of the water once a minute (+ a full frame hourly). The labeller runs the rules on each, adds up to 10 likely kites from the live finder and 4 search-net spots, and saves crops to `data/candidates/`, labels in `data/kitecam.db` (0 not kite, 1 kite, 2 unsure, 3 rider, 4 wing; label finely, merge later).
 - **All-day video** (`video/`): every daylight frame of the band, hardware H.265 at QP 15, one file an hour plus a `.txt` of frame times. Oldest days go to stay under 80 GB with 30 GB free. `"video": false` in config.json stops it (no restart). For replaying days through the detector.
 - **Alerts**: one ntfy "Kiters on the water" per session (2 kite tracks within 15 min, P ≥ 0.7), "Getting busy" on +2 kites, max one per 15 min. Bora gets the kite count once a minute. `camwatch.py` sends a private alert if no sample is saved for 10 min in daylight.
-- **Wind** (`data/wind.db`): station observations every 10 min, polled by the labeller; shown under each day of the Kites out strip (`wind_bins()` in `app.py`).
+- **Wind** (`data/wind.db`): station observations every 10 min, and an hourly Open-Meteo forecast for a point on the water, both polled by the labeller; drawn behind the Kites out bars (`wind_bins()`, `forecast_bins()` in `app.py`). The forecast is scaled to match the station's last 3 hours, since the model reads lighter than the shore.
 
 ## Models
 
@@ -139,6 +139,7 @@ Lessons so far:
 | `links` | public footer links |
 | `ntfy` | `topic`, `url`, optional `server`; `alert_topic` for the private camera alert |
 | `bora` | `token`, `spot`, optional `url` |
+| `forecast` | `lat`, `lon` of a point on the water (0.1°), for the wind forecast |
 | `learning` | `true`: nothing goes public |
 | `video` | `false`: all-day video off |
 

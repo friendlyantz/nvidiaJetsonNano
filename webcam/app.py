@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 
+import bisect
 import collections
 import cv2
 import ipaddress
@@ -1231,8 +1232,58 @@ def kite_days(now):
                 where[k][names.index(zone)] += min(path[i + 1][0] - p[0], 2.0) if i + 1 < len(path) else 1.0
         out.append({"from": first, "peaks": peaks,
                     "where": [w and [int(round(s)) for s in w] for w in where],
-                    "wind": wind_bins(first, len(peaks))})
+                    "wind": wind_bins(first, len(peaks)),
+                    "forecast": forecast_bins(first, (end - start) // STRIP_BIN_S, now) if d == today else None})
     return {"start": start, "end": end, "bin": STRIP_BIN_S, "zones": names, "days": out}
+
+
+COMPASS = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"]
+# The forecast is a model's wind over a ~10 km cell; the station on the
+# shore often reads stronger (15 Dec 2026: 9-10 kt against the model's 6-7).
+# So it's scaled by how the last FORECAST_MATCH_S of readings compared with
+# the model for those times (within FORECAST_SCALE), to carry on from them.
+FORECAST_MATCH_S = 3 * 3600
+FORECAST_SCALE = (0.6, 2.0)
+
+
+def forecast_bins(first, n, now):
+    """Today's forecast for n strip bins from first: [speed kt, gust kt,
+    direction] for the bin holding now and every later one, None before."""
+    out = [None] * n
+    try:
+        conn = sqlite3.connect("file:%s?mode=ro" % WIND_DB, uri=True, timeout=5)
+        hours = conn.execute("SELECT hour, speed_kt, gust_kt, dir_deg FROM forecast WHERE hour >= ? ORDER BY hour",
+                             (time.strftime("%Y-%m-%d %H:00:00", time.localtime(first - 3600 - FORECAST_MATCH_S)),)).fetchall()
+        obs = conn.execute("SELECT observed, speed_kt FROM wind WHERE observed >= ? AND speed_kt IS NOT NULL",
+                           (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - FORECAST_MATCH_S)),)).fetchall()
+        conn.close()
+    except sqlite3.Error:
+        return out
+    pts = [(time.mktime(time.strptime(h, "%Y-%m-%d %H:%M:%S")), s, g if g is not None else s, d)
+           for h, s, g, d in hours if s is not None]
+    if len(pts) < 2:
+        return out
+    times = [p[0] for p in pts]
+
+    def at(t):
+        i = bisect.bisect(times, t)
+        if i == 0 or i == len(pts):
+            return None
+        (t0, s0, g0, d0), (t1, s1, g1, d1) = pts[i - 1], pts[i]
+        f = (t - t0) / (t1 - t0)
+        return s0 + (s1 - s0) * f, g0 + (g1 - g0) * f, d0 if f < 0.5 else d1
+
+    pairs = [(s, at(time.mktime(time.strptime(o, "%Y-%m-%d %H:%M:%S")))) for o, s in obs]
+    pairs = [(s, f[0]) for s, f in pairs if f and f[0] > 0]
+    scale = 1.0
+    if len(pairs) >= 6:
+        scale = min(max(sum(s for s, _ in pairs) / sum(f for _, f in pairs), FORECAST_SCALE[0]), FORECAST_SCALE[1])
+    for k in range(max(0, int((now - first) // STRIP_BIN_S)), n):
+        f = at(first + (k + 0.5) * STRIP_BIN_S)
+        if f:
+            out[k] = [round(f[0] * scale), round(f[1] * scale),
+                      "" if f[2] is None else COMPASS[int((f[2] % 360) / 22.5 + 0.5) % 16]]
+    return out
 
 
 def wind_bins(first, n):

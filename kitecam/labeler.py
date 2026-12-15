@@ -138,7 +138,22 @@ CREATE TABLE IF NOT EXISTS wind (
     dir TEXT,
     fetched TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS forecast (
+    hour TEXT PRIMARY KEY,      -- local time, on the hour
+    speed_kt REAL,
+    gust_kt REAL,
+    dir_deg REAL,
+    fetched TEXT NOT NULL
+);
 """
+# Hourly wind forecast from Open-Meteo (CC BY 4.0, credited on the public
+# page) for config.json's "forecast": {"lat": ..., "lon": ...}, a point on the
+# water rounded to 0.1 degree (over land the model's gusts are double). Without
+# it, no forecast. Fetched every FORECAST_EVERY_S while it's light.
+FORECAST_URL = ("https://api.open-meteo.com/v1/forecast?latitude=%s&longitude=%s"
+                "&hourly=wind_speed_10m,wind_gusts_10m,wind_direction_10m"
+                "&wind_speed_unit=kn&timezone=auto&forecast_days=2")
+FORECAST_EVERY_S = 3600
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS frames (
@@ -447,12 +462,23 @@ def scan_forever():
         time.sleep(SCAN_EVERY_S)
 
 
-def wind_config():
+def wind_config(key="wind"):
     try:
         with open(CONFIG_PATH) as f:
-            return json.load(f).get("wind")
+            return json.load(f).get(key)
     except (OSError, ValueError):
         return None
+
+
+def fetch_forecast(point):
+    """[(local hour "YYYY-MM-DD HH:00:00", speed kt, gust kt, direction deg)]."""
+    url = FORECAST_URL % (round(float(point["lat"]), 1), round(float(point["lon"]), 1))
+    req = urllib.request.Request(url, headers={"User-Agent": "kitecam"})
+    with closing(urllib.request.urlopen(req, timeout=60)) as r:
+        hourly = json.loads(r.read().decode("utf-8"))["hourly"]
+    return [(t.replace("T", " ") + ":00", s, g, d) for t, s, g, d in
+            zip(hourly["time"], hourly["wind_speed_10m"], hourly["wind_gusts_10m"], hourly["wind_direction_10m"])
+            if s is not None]
 
 
 def fetch_wind(cfg):
@@ -480,7 +506,19 @@ def fetch_wind(cfg):
 def poll_wind_forever():
     with closing(sqlite3.connect(WIND_DB, timeout=10)) as conn:
         conn.executescript(WIND_SCHEMA)
+    forecast_at = 0.0
     while True:
+        point = wind_config("forecast")
+        if point and sun.is_daylight(CONFIG_PATH) and time.time() - forecast_at >= FORECAST_EVERY_S:
+            forecast_at = time.time()
+            try:
+                hours = fetch_forecast(point)
+                with closing(sqlite3.connect(WIND_DB, timeout=10)) as conn:
+                    conn.executemany("INSERT OR REPLACE INTO forecast (hour, speed_kt, gust_kt, dir_deg, fetched)"
+                                     " VALUES (?, ?, ?, ?, ?)", [h + (now_text(),) for h in hours])
+                    conn.commit()
+            except Exception as e:
+                print("forecast not fetched: %r" % e, flush=True)
         cfg = wind_config()
         # Only while it's light (sun.py): nobody kites in the dark.
         if cfg and sun.is_daylight(CONFIG_PATH):
