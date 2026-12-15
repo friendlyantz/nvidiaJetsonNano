@@ -98,7 +98,7 @@ camera frame (levelled)
 - **Samples** (`samples/`): a band of the water once a minute (+ a full frame hourly). The labeller runs the rules on each, adds up to 10 likely kites from the live finder and 4 search-net spots, and saves crops to `data/candidates/`, labels in `data/kitecam.db` (0 not kite, 1 kite, 2 unsure, 3 rider, 4 wing; label finely, merge later).
 - **All-day video** (`video/`): every daylight frame of the band, hardware H.265 at QP 15, one file an hour plus a `.txt` of frame times. Oldest days go to stay under 80 GB with 30 GB free. `"video": false` in config.json stops it (no restart). For replaying days through the detector.
 - **Alerts**: one ntfy "Kiters on the water" per session (2 kite tracks within 15 min, P ≥ 0.7), "Getting busy" on +2 kites, max one per 15 min. Bora gets the kite count once a minute. `camwatch.py` sends a private alert if no sample is saved for 10 min in daylight.
-- **Wind** (`data/wind.db`): BOM station observations every 10 min, polled by the labeller. Shown publicly on the Kites out strip, credited "Wind: Bureau of Meteorology", without the station's name. BOM's terms make this feed personal use only (CC BY applies only where stated, and this feed states none); publishing it anyway, credited, was the maintainer's call on 15 Dec 2026. If BOM objects, `wind_bins()` in `app.py` is where it comes off.
+- **Wind** (`data/wind.db`): station observations every 10 min, polled by the labeller; shown under each day of the Kites out strip (`wind_bins()` in `app.py`).
 
 ## Models
 
@@ -134,7 +134,7 @@ Lessons so far:
 
 | Key | What |
 |---|---|
-| `wind` | BOM feed URL, station id, name |
+| `wind` | observations feed URL, station id, name |
 | `location` | lat/lon for daylight times |
 | `links` | public footer links |
 | `ntfy` | `topic`, `url`, optional `server`; `alert_topic` for the private camera alert |
