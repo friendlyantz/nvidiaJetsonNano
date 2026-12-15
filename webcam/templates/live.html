@@ -62,6 +62,13 @@
                       background: #262330; color: #eee; font-size: 0.8em; padding: 4px 8px;
                       border-radius: 6px; white-space: nowrap; pointer-events: none; }
         .strip .tip b { font-weight: 600; }
+        /* Each day's row: kites out (bars) above the station wind (line,
+           gusts shaded), on the same clock. */
+        .key { text-align: center; font-size: 0.8em; color: #999; margin: 0 0 8px; }
+        .key i { display: inline-block; vertical-align: middle; margin: 0 4px 0 10px; }
+        .key i.k { width: 8px; height: 10px; border-radius: 2px 2px 0 0; background: #28a95f; }
+        .key i.w { width: 14px; height: 2px; background: #3987e5; box-shadow: 0 -3px 0 2px #3987e540; }
+        .credit { font-size: 0.75em; color: #666; margin: 4px 0 0; }
         footer.links { text-align: center; font-size: 0.85em; margin: 28px 16px 12px; }
         footer.links a { color: #ccc; }
         p { text-align: center; font-size: 0.9em; }
@@ -112,11 +119,13 @@
     </details>
     <section id="days" hidden>
         <h2>Kites out</h2>
+        <p class="key" id="key" hidden><i class="k"></i>most kites at once<i class="w"></i>wind, knots (gusts shaded)</p>
         <div class="strip">
             <svg id="strip" role="img" tabindex="0"></svg>
             <div class="tip" id="tip" aria-live="polite" hidden></div>
         </div>
         <p id="where" hidden></p>
+        <p class="credit" id="credit" hidden>Wind: Bureau of Meteorology</p>
     </section>
     <section id="kites" hidden>
         <h2>Recent kiters</h2>
@@ -245,8 +254,31 @@
         var strip = document.getElementById('strip');
         var tip = document.getElementById('tip');
         var NAMES = ['Yesterday', 'Today'];
-        var NAME = 14, TOP = 14, H = 32, GAP = 10, AXIS = 18, ROW = NAME + TOP + H;
+        // A row: the day's name, the kite bars (H), then the wind band (WH).
+        var NAME = 14, TOP = 14, H = 32, WGAP = 16, WH = 34, GAP = 12, AXIS = 18;
+        var ROW = NAME + TOP + H + WGAP + WH;
+        var KITE = '#28a95f', WIND = '#3987e5';
         function rowTop(r) { return r * (ROW + GAP); }
+        function windy() {
+            return days.days.some(function (day) { return (day.wind || []).some(Boolean); });
+        }
+        // The wind band's top, shared by both days: 20 kt, or the top gust
+        // rounded up to 5 kt.
+        function windScale() {
+            var top = 20;
+            days.days.forEach(function (day) {
+                (day.wind || []).forEach(function (w) { if (w) top = Math.max(top, w[1] || 0, w[0]); });
+            });
+            return Math.ceil(top / 5) * 5;
+        }
+        function windText(w) {
+            return 'wind ' + w[0] + ' kt' + (w[1] && w[1] > w[0] ? ', gusts ' + w[1] : '') + (w[2] ? ', ' + w[2] : '');
+        }
+        function strongest(day) {
+            var best = -1;
+            (day.wind || []).forEach(function (w, i) { if (w && (best < 0 || w[0] > day.wind[best][0])) best = i; });
+            return best;
+        }
         function bins() { return Math.round((days.end - days.start) / days.bin); }
         function el(name, attrs, parent) {
             var e = document.createElementNS('http://www.w3.org/2000/svg', name);
@@ -302,10 +334,14 @@
             var where = document.getElementById('where');
             where.textContent = line;
             where.hidden = !line;
+            var wind = windy();
+            document.getElementById('key').hidden = !wind;
+            document.getElementById('credit').hidden = !wind;
             strip.setAttribute('aria-label', 'The most kites out at once in each ' + Math.round(days.bin / 60) +
-                ' minutes. ' + days.days.map(function (day, r) {
-                    var n = most(day.peaks);
-                    return NAMES[r] + ': ' + (n ? 'up to ' + kites(n) + ' at once.' : none(day) + '.');
+                ' minutes' + (wind ? ', and the wind' : '') + '. ' + days.days.map(function (day, r) {
+                    var n = most(day.peaks), s = strongest(day);
+                    return NAMES[r] + ': ' + (n ? 'up to ' + kites(n) + ' at once' : none(day)) +
+                        (s >= 0 ? ', wind up to ' + day.wind[s][0] + ' kt.' : '.');
                 }).join(' '));
             render();
         }
@@ -314,14 +350,15 @@
             var W = strip.parentNode.clientWidth, slot = W / bins();
             var bw = Math.min(slot - (slot >= 6 ? 2 : 1), 24);
             var scale = Math.max.apply(null, [3].concat(days.days.map(function (day) { return most(day.peaks); })));
+            var wscale = windScale();
             var bottom = rowTop(days.days.length - 1) + ROW;
             strip.setAttribute('viewBox', '0 0 ' + W + ' ' + (bottom + AXIS));
             strip.setAttribute('height', bottom + AXIS);
             strip.textContent = '';
             days.days.forEach(function (day, r) {
-                var top = rowTop(r), base = top + ROW, n = most(day.peaks), labelled = false;
+                var top = rowTop(r), base = top + NAME + TOP + H, n = most(day.peaks), labelled = false;
                 if (hover && hover[0] === r)
-                    el('rect', { x: hover[1] * slot, y: top + NAME, width: slot, height: TOP + H, rx: 3, fill: '#ffffff14' }, strip);
+                    el('rect', { x: hover[1] * slot, y: top + NAME, width: slot, height: ROW - NAME, rx: 3, fill: '#ffffff14' }, strip);
                 el('text', { x: 0, y: top + 11, 'class': 'name' }, strip).textContent = NAMES[r];
                 // The baseline, fainter for the rest of the day still to come.
                 var past = Math.min(day.peaks.length * slot, W);
@@ -332,12 +369,40 @@
                 day.peaks.forEach(function (p, i) {
                     if (!p) return;
                     var h = Math.max(2, Math.round(p / scale * H)), x = i * slot + (slot - bw) / 2;
-                    el('path', { d: bar(x, base - h, bw, h), fill: '#4ade80' }, strip);
+                    el('path', { d: bar(x, base - h, bw, h), fill: KITE }, strip);
                     if (p === n && !labelled) {  // the day's busiest bin carries its count
                         labelled = true;
                         el('text', { x: x + bw / 2, y: base - h - 4, 'text-anchor': 'middle' }, strip).textContent = p;
                     }
                 });
+                // The wind under it: speed as a line, gusts shaded above it,
+                // broken where a reading is missing.
+                var wbase = base + WGAP + WH;
+                el('line', { x1: 0, x2: W, y1: wbase + 0.5, y2: wbase + 0.5, stroke: '#262626' }, strip);
+                function wy(kt) { return wbase - Math.min(kt, wscale) / wscale * WH; }
+                var runs = [], run = [];
+                (day.wind || []).forEach(function (w, i) {
+                    if (w) run.push([(i + 0.5) * slot, w]);
+                    else if (run.length) { runs.push(run); run = []; }
+                });
+                if (run.length) runs.push(run);
+                runs.forEach(function (pts) {
+                    var line = pts.map(function (p, j) { return (j ? 'L' : 'M') + p[0].toFixed(1) + ',' + wy(p[1][0]).toFixed(1); }).join('');
+                    var gust = pts.map(function (p, j) { return (j ? 'L' : 'M') + p[0].toFixed(1) + ',' + wy(Math.max(p[1][1] || 0, p[1][0])).toFixed(1); }).join('');
+                    var back = pts.slice().reverse().map(function (p) { return 'L' + p[0].toFixed(1) + ',' + wy(p[1][0]).toFixed(1); }).join('');
+                    if (pts.length > 1) {
+                        el('path', { d: gust + back + 'Z', fill: WIND, 'fill-opacity': 0.35 }, strip);
+                        el('path', { d: line, fill: 'none', stroke: WIND, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }, strip);
+                    } else {
+                        el('circle', { cx: pts[0][0], cy: wy(pts[0][1][0]), r: 2.5, fill: WIND }, strip);
+                    }
+                });
+                var s = strongest(day);  // the day's strongest reading carries its speed
+                if (s >= 0) {
+                    var sx = (s + 0.5) * slot, sy = wy(day.wind[s][0]);
+                    el('text', { x: sx, y: Math.max(sy - 5, base + WGAP + 2), 'text-anchor': sx < 20 ? 'start' : sx > W - 20 ? 'end' : 'middle' }, strip)
+                        .textContent = day.wind[s][0] + ' kt';
+                }
             });
             // Every third hour along the bottom.
             for (var hr = Math.ceil(days.start / 3600); hr * 3600 <= days.end; hr++) {
@@ -361,6 +426,11 @@
             if (split) {
                 tip.appendChild(document.createElement('br'));
                 tip.appendChild(document.createTextNode(split));
+            }
+            var w = day.wind && day.wind[i];
+            if (w) {
+                tip.appendChild(document.createElement('br'));
+                tip.appendChild(document.createTextNode(windText(w)));
             }
             tip.hidden = false;
             var W = strip.parentNode.clientWidth, half = tip.offsetWidth / 2;

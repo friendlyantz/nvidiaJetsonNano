@@ -50,7 +50,7 @@ The camera sleeps from dusk to first light (sun 6° below the horizon); the page
 
 ## Public page
 
-`/` and `/live`: the live view (refreshed every 3 s, kites boxed with the model's confidence; on phones 2.2× larger and scrollable), **Kites out** (most kites at once per 10 min, yesterday and today), **Recent kiters** (newest 3 clips), **What it costs to run**, and wind links from the config. Installs as an app; the service worker only shows "The camera can't be reached" when the page can't load.
+`/` and `/live`: the live view (refreshed every 3 s, kites boxed with the model's confidence; on phones 2.2× larger and scrollable), **Kites out** (most kites at once per 10 min, yesterday and today, each day above its station wind and gusts), **Recent kiters** (newest 3 clips), **What it costs to run**, and wind links from the config. Installs as an app; the service worker only shows "The camera can't be reached" when the page can't load.
 
 Only these paths answer through the tunnel (`PUBLIC_PATHS` / `PUBLIC_CLIP` in `app.py`); anything else, including new routes, is a 404 from outside:
 
@@ -98,7 +98,7 @@ camera frame (levelled)
 - **Samples** (`samples/`): a band of the water once a minute (+ a full frame hourly). The labeller runs the rules on each, adds up to 10 likely kites from the live finder and 4 search-net spots, and saves crops to `data/candidates/`, labels in `data/kitecam.db` (0 not kite, 1 kite, 2 unsure, 3 rider, 4 wing; label finely, merge later).
 - **All-day video** (`video/`): every daylight frame of the band, hardware H.265 at QP 15, one file an hour plus a `.txt` of frame times. Oldest days go to stay under 80 GB with 30 GB free. `"video": false` in config.json stops it (no restart). For replaying days through the detector.
 - **Alerts**: one ntfy "Kiters on the water" per session (2 kite tracks within 15 min, P ≥ 0.7), "Getting busy" on +2 kites, max one per 15 min. Bora gets the kite count once a minute. `camwatch.py` sends a private alert if no sample is saved for 10 min in daylight.
-- **Wind** (`data/wind.db`): BOM observations every 10 min, **LAN only**: BOM's terms don't allow showing it publicly.
+- **Wind** (`data/wind.db`): BOM station observations every 10 min, polled by the labeller. Shown publicly on the Kites out strip, credited "Wind: Bureau of Meteorology", without the station's name. BOM's terms make this feed personal use only (CC BY applies only where stated, and this feed states none); publishing it anyway, credited, was the maintainer's call on 15 Dec 2026. If BOM objects, `wind_bins()` in `app.py` is where it comes off.
 
 ## Models
 
@@ -171,5 +171,5 @@ Lessons so far:
 2. Then switch video off (`"video": false`) and turn it on for a day when a new model needs a replay test.
 3. Retrain the search net on new-lens data, tested as a pair with the CNN.
 4. Speed: checks take ~1.5 s on the new lens; a half-resolution background for the rules finder would win most of it back.
-5. Spot conditions from tracks (kites per zone, speed, jumps) for a status line; public only without BOM data.
+5. Spot conditions from tracks (kites per zone, speed, jumps) and wind, for a status line.
 6. Optional: Ubuntu Pro; pushing to Cloudflare R2 so nothing inbound reaches the Jetson.

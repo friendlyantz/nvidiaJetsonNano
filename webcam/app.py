@@ -1230,8 +1230,33 @@ def kite_days(now):
                 # Each sighting stands for the time until the next (capped), as on the Tracks page.
                 where[k][names.index(zone)] += min(path[i + 1][0] - p[0], 2.0) if i + 1 < len(path) else 1.0
         out.append({"from": first, "peaks": peaks,
-                    "where": [w and [int(round(s)) for s in w] for w in where]})
+                    "where": [w and [int(round(s)) for s in w] for w in where],
+                    "wind": wind_bins(first, len(peaks))})
     return {"start": start, "end": end, "bin": STRIP_BIN_S, "zones": names, "days": out}
+
+
+def wind_bins(first, n):
+    """The station's wind for n strip bins from first: per bin [speed kt,
+    gust kt, direction] of its latest reading, or None. BOM reports every
+    10 minutes, about one reading a bin. Shown on the public page credited
+    to the Bureau of Meteorology (the maintainer's call, 15 Dec 2026)."""
+    out = [None] * n
+    try:
+        conn = sqlite3.connect("file:%s?mode=ro" % WIND_DB, uri=True, timeout=5)
+        rows = conn.execute("SELECT observed, speed_kt, gust_kt, dir FROM wind WHERE observed >= ? AND observed < ?"
+                            " ORDER BY observed",
+                            (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(first)),
+                             time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(first + n * STRIP_BIN_S)))).fetchall()
+        conn.close()
+    except sqlite3.Error:
+        return out
+    for observed, speed, gust, direction in rows:
+        if speed is None:
+            continue
+        k = int((time.mktime(time.strptime(observed, "%Y-%m-%d %H:%M:%S")) - first) // STRIP_BIN_S)
+        if 0 <= k < n:
+            out[k] = [round(speed), None if gust is None else round(gust), direction or ""]
+    return out
 
 # The newest kite clips and today's strip for the public page. Served as .js
 # because Cloudflare caches by file extension and leaves .json alone; the
