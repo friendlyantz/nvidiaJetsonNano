@@ -151,10 +151,10 @@ VIDEO_PIPELINE = ("appsrc ! video/x-raw, format=BGR ! videoconvert ! video/x-raw
 # Confirmed kites get a box in the public view (PUBLIC_KITE_BOXES); the
 # LAN-only /preview page also shows the maybes and the search area.
 LIVE_CHECK_S = 0.5
-# The search model on the GPU (kitecam/search.py) suggests spots the rules
-# miss; the kite model still judges every one. False: the rules alone, as
-# before 10 Dec 2026. Without the engine file it runs on the rules alone too.
+# The GPU proposes spots. Keep the CPU rules available if the engine fails.
+# LIVE_SEARCH_ONLY = False combines the finders, LIVE_SEARCH = False uses CPU rules.
 LIVE_SEARCH = True
+LIVE_SEARCH_ONLY = True
 PUBLIC_KITE_BOXES = True
 # Learning mode, for the days after the view changes (a new lens) until the
 # models are retrained for it: "learning": true in config.json. Detection,
@@ -386,7 +386,9 @@ def make_search():
         with open(WATER_PATH) as f:
             x0, y0, _, _ = finder.band(json.load(f)["polygon"])
         s = search.Search((x0, y0), scale=finder.VIEW_SCALE)
-        print("search model: %s, band %dx%d at %d,%d" % (search.ENGINE_PATH, s.w, s.h, x0, y0), flush=True)
+        print("search model: %s, band %dx%d at %d,%d, proposals: %s" %
+              (search.ENGINE_PATH, s.w, s.h, x0, y0, "GPU only" if LIVE_SEARCH_ONLY else "GPU + CPU"),
+              flush=True)
         return s
     except Exception as e:
         print("search model off: %s" % e, flush=True)
@@ -430,13 +432,13 @@ def detectKites():
                               "area": None, "zones": [], "dark": True}
             continue
         if detector is None:
-            detector = finder.LiveDetector(WATER_PATH, model_path=finder.MODEL_PATH, search=make_search())
+            detector = finder.LiveDetector(WATER_PATH, model_path=finder.MODEL_PATH, search=make_search(),
+                                           search_only=LIVE_SEARCH_ONLY)
         try:
             raw, view = frames
             now = time.time()
             ready = detector.update(raw, now)
-            if detector.search is not None and detector.search.last is not None:
-                latest_spots = detector.search.last
+            latest_spots = detector.search.last if detector.search is not None else None
             views.append((now, view))
             live_state = {"ready": ready, "checked": time.time(), "kites": detector.kites(),
                           "maybe": detector.maybe(), "area": detector.water.polygon,
@@ -765,8 +767,7 @@ def save_sample(raw):
     if box is not None:
         spots = latest_spots
         # Written first: the labeller takes a sample once its .jpg is there.
-        # Only from the last check or two, so a moving kite is still at its spot.
-        # On the narrower lens a check with search takes ~1.5 s, not LIVE_CHECK_S.
+        # Only use recent spots, so a moving kite is still near its spot.
         if spots is not None and time.time() - spots[0] <= SPOTS_MAX_AGE_S:
             try:
                 with open(os.path.join(day_dir, name[:-4] + ".spots.json"), "w") as f:

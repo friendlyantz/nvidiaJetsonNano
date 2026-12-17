@@ -420,9 +420,10 @@ class LiveDetector:
     def __init__(self, water_path, min_score=LIVE_MIN_SCORE, compare_s=15, min_area=LIVE_MIN_AREA,
                  min_long=LIVE_MIN_LONG, max_long=LIVE_MAX_LONG, match_px=px(40), model_path=None,
                  method=LIVE_METHOD, keep_s=TRACK_KEEP_S, grow_px_s=TRACK_GROW_PX_S, max_speed=TRACK_MAX_SPEED,
-                 split=LIVE_SPLIT, near=LIVE_NEAR, search=None, merge=True):
+                 split=LIVE_SPLIT, near=LIVE_NEAR, search=None, merge=True, search_only=False):
         self.water_path = water_path
         self.search = search   # search.Search, or None for the rules alone
+        self.search_only = search_only
         self.merge = merge     # one kite, one box (merge_pieces)
         self.now = 0.0
         self.method = method
@@ -447,7 +448,7 @@ class LiveDetector:
 
     def update(self, frame, now):
         """Check one full-sensor BGR frame taken at time now (seconds).
-        Returns False while still collecting the first compare_s seconds."""
+        Returns False while the active finder collects its reference frames."""
         self._load_model()
         mtime = os.path.getmtime(self.water_path)
         self.ended = []
@@ -466,30 +467,16 @@ class LiveDetector:
                 print("search model off: %s" % e, flush=True)
                 self.search = None
 
-        region = self.water.region(frame)
-        if self.method == "changed":
-            current = detail(region)
-            keep, every = current.astype(np.float16), HISTORY_EVERY_S
+        if self.search_only and self.search is not None:
+            if self.search.last is None:
+                return False  # GPU search is still warming up
+            strong = []
         else:
-            current = standout(region)
-            keep, every = was_there(current), 0
-        # Keep the newest entry that is at least compare_s old, plus newer ones.
-        while len(self.history) >= 2 and self.history[1][0] <= now - self.compare_s:
-            self.history.popleft()
-        before = self.history[0][1] if self.history and self.history[0][0] <= now - self.compare_s else None
-        if not self.history or now - self.history[-1][0] >= every:
-            self.history.append((now, keep))
-        if before is None:
-            return False
+            strong = self._rule_candidates(frame, now)
+            if strong is None:
+                return False
 
-        if self.method == "changed":
-            found = changed_candidates(current, before.astype(np.float32), self.water, self.max_long)
-        else:
-            found = candidates(current, before, self.water, self.max_long, self.split, self.near)
-        strong = [c for c in found if c["score"] >= self.min_score and c["area"] >= self.min_area
-                  and max(c["w"], c["h"]) >= self.min_long]
-        # The search model's spots the rules didn't offer join in, judged by
-        # the same model and followed by the same tracker.
+        # In combined mode, add the search spots the rules did not offer.
         for cx, cy, s in spots:
             if all(abs(c["x"] + c["w"] / 2.0 - cx) > SEARCH_SAME_PX or abs(c["y"] + c["h"] / 2.0 - cy) > SEARCH_SAME_PX
                    for c in strong):
@@ -504,6 +491,31 @@ class LiveDetector:
                 strong = merge_pieces(strong)
         self._track(strong, now)
         return True
+
+    def _rule_candidates(self, frame, now):
+        """Strong CPU proposals, or None until a reference frame is available."""
+        region = self.water.region(frame)
+        if self.method == "changed":
+            current = detail(region)
+            keep, every = current.astype(np.float16), HISTORY_EVERY_S
+        else:
+            current = standout(region)
+            keep, every = was_there(current), 0
+        # Keep the newest entry that is at least compare_s old, plus newer ones.
+        while len(self.history) >= 2 and self.history[1][0] <= now - self.compare_s:
+            self.history.popleft()
+        before = self.history[0][1] if self.history and self.history[0][0] <= now - self.compare_s else None
+        if not self.history or now - self.history[-1][0] >= every:
+            self.history.append((now, keep))
+        if before is None:
+            return None
+
+        if self.method == "changed":
+            found = changed_candidates(current, before.astype(np.float32), self.water, self.max_long)
+        else:
+            found = candidates(current, before, self.water, self.max_long, self.split, self.near)
+        return [c for c in found if c["score"] >= self.min_score and c["area"] >= self.min_area
+                and max(c["w"], c["h"]) >= self.min_long]
 
     def _expect(self, t, now):
         """Where track t should be now, and how far from there a sighting may be."""

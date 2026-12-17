@@ -2,7 +2,7 @@
 
 A public weather cam for a kite spot, running on a Jetson Nano behind a window. The page shows the live view with boxes around kites, how many kites were out yesterday and today, and clips of recent kiters. It sends a push notification when people are kiting and reports the kite count to [Bora](https://bora.au), a wind map.
 
-Kites are small in the picture (about 15–20 px since the 13 Dec 2026 lens), so stock detectors (COCO/YOLO "kite") don't work. Hand-written rules and a small search net on the GPU suggest spots; a small CNN trained on hand labels decides which are kites.
+Kites are small in the picture (about 15–20 px since the 13 Dec 2026 lens), so stock detectors (COCO/YOLO "kite") don't work. A small GPU search model suggests spots and a CNN trained on hand labels decides which are kites. CPU rules take over if the GPU search is unavailable.
 
 > **This repo is public.** Never commit the spot's location, station names or IDs, LAN addresses or secrets. They live in `/srv/kitecam/config.json` on the Jetson ([Configuration](#configuration)).
 
@@ -78,8 +78,8 @@ Made-up `?t=` values redirect to the current slot. Upload stays ~0.3 Mbit/s what
 
 ```
 camera frame (levelled)
-   ├─► rules (CPU): dots that stand out ───────────────┐
-   └─► search net (GPU): up to 10 spots, whole band ────┤
+   └─► search net (GPU): up to 10 spots across the band
+       CPU rules if the search net is unavailable       │
                                                         ▼
                     kite CNN scores a crop of each spot (CPU)
                                                         ▼
@@ -88,9 +88,9 @@ camera frame (levelled)
                  box on the public view, clip, alerts, Bora
 ```
 
-- **Checks** run back to back while the sun is above −2°: ~1.5 s each on the new lens (`LIVE_CHECK_S` 0.5 is the floor). Rules count seconds, not checks.
-- **Rules finder** (`finder.py`): colour or darkness standing out from a local median inside the water area, sizes scaled by `px()`.
-- **Search net** (`search.py`, `/srv/kitecam/models/search.trt`): a small fully-convolutional net, ~200 ms per check on the GPU. Trained on the old lens; the band is shrunk by `VIEW_SCALE` to match. It only suggests: the CNN and tracker still decide. Off: `LIVE_SEARCH = False` or remove the engine.
+- **Checks** run back to back while the sun is above −2°, with a 0.5 s floor (`LIVE_CHECK_S`). The tracker counts elapsed seconds.
+- **Rules finder** (`finder.py`): colour or darkness standing out from a local median inside the water area, with sizes scaled by `px()`. It supplies live candidates if GPU search is unavailable. Set `LIVE_SEARCH_ONLY = False` in `webcam/app.py` to combine both finders again.
+- **Search net** (`search.py`, `/srv/kitecam/models/search.trt`): the live proposal finder. It was trained on the old lens, so the band is shrunk by `VIEW_SCALE` to match. The CNN and tracker still judge its proposals. Set `LIVE_SEARCH = False` in `webcam/app.py` to use the CPU finder.
 - **Kite CNN** (`/srv/kitecam/models/kite.onnx`, `cv2.dnn`): sees a 150 px cut shrunk to 64×64. A new file is picked up live, no restart. The shrinking happens only in the model's input (`finder.prep`). Crops are saved at the camera's full resolution (150×150 px, 64 px before 13 Dec 2026), and labelled ones are never deleted, so a retrain can use a tighter or sharper view of the same labels without relabelling.
 - **One kite, one box**: a near kite is 40–80 px across and often comes through as 2–4 pieces (tips, a stretch of canopy), each a kite to the CNN. Kite pieces within ~35 px of each other, whose combined box stays kite-sized (≤ ~94 px), become one candidate (`finder.merge_pieces`), so a kite is boxed, tracked, counted and clipped once.
 - **Clips** (`data/clips/`): ≥ 4 hits over ≥ 3 s, P ≥ 0.9 (`CLIP_MIN_P`; 0.7 until sails got through on 15 Dec 2026), moved, inside the public view; one per kite per 3 min. Kept 7 days, at most 1,000.
@@ -182,7 +182,7 @@ Lessons so far:
 
 1. Commit with the GitHub noreply address (`git -c user.email=<id>+<user>@users.noreply.github.com commit …`), push.
 2. On the Jetson: `git fetch -q https://github.com/<owner>/<repo>.git +main:refs/remotes/origin/main && git merge -q --ff-only origin/main`.
-3. Restart `kitecam-labeler` freely; restart the camera server only with the sequence under [Platform](#platform). Detection resumes ~75–90 s later.
+3. Restart `kitecam-labeler` freely. Use the sequence under [Platform](#platform) to restart the camera server. In daylight, allow about two minutes for exposure to settle and GPU search to collect its reference frames.
 4. Test risky changes first: Flask's test client on a copy of the DB, or a replay.
 
 ## Operations, security, privacy
@@ -207,6 +207,5 @@ Lessons so far:
 2. Then switch video off (`"video": false`) and turn it on for a day when a new model needs a replay test.
 3. Retrain the search net on new-lens data, tested as a pair with the CNN. Its training and GPU-export scripts are still outside the repo, on the laptop (`~/kitecam-data/work/search`, `work/gpu`, `work/test_golive.py`, weights `v1-v4.pt`, live engine from v3): bring them into `kitecam/train/` first, as was done for the CNN.
 4. Exposure went from −1 to 0 EV on 15 Dec 2026: check a sunny afternoon's samples for clipped glints and sails, and watch detection, since models up to r10b learned from −1 crops; the next retrain mixes in labels at 0.
-5. Speed: checks take ~1.5 s on the new lens; a half-resolution background for the rules finder would win most of it back.
-6. Spot conditions from tracks (kites per zone, speed, jumps) and wind, for a status line.
-7. Optional: Ubuntu Pro; pushing to Cloudflare R2 so nothing inbound reaches the Jetson.
+5. Spot conditions from tracks (kites per zone, speed, jumps) and wind, for a status line.
+6. Optional: Ubuntu Pro; pushing to Cloudflare R2 so nothing inbound reaches the Jetson.
