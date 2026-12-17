@@ -14,44 +14,38 @@
         .stats b { color: var(--text); }
         .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
                 gap: 10px; margin: 14px 0; }
-        .view-tools { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
         .tile { position: relative; background: var(--panel); border: 3px solid transparent;
                 border-radius: 8px; padding: 4px; cursor: pointer; user-select: none; }
-        .tile .picture { overflow: hidden; }
         .tile img.now { display: block; width: 100%; aspect-ratio: 1; image-rendering: pixelated; }
-        .grid.close-up img.now { transform: scale(1.5); }
-        .tile img.prev { width: 34px; height: 34px; flex: none; image-rendering: pixelated;
-                         border: 1px solid #000; }
-        .tile .meta { display: flex; align-items: center; gap: 6px; font-size: 0.8em;
+        .tile img.prev { position: absolute; right: 6px; bottom: 30px; width: 30%;
+                         image-rendering: pixelated; border: 1px solid #000; opacity: 0.9; }
+        .tile .meta { display: flex; justify-content: space-between; font-size: 0.8em;
                       color: var(--muted); padding: 4px 2px 0; }
-        .tile .details { flex: 1; min-width: 0; }
-        .tile .actions { display: flex; align-items: center; flex-wrap: wrap; column-gap: 6px; }
-        .tile .meta a { margin-left: auto; color: var(--text); }
+        .tile .meta a { color: var(--muted); }
         .tile.kite { border-color: var(--kite); }
         .tile.unsure { border-color: var(--unsure); }
         .tile.rider { border-color: var(--rider); }
         .tile.wing { border-color: var(--wing); }
-        .tile .tag { font-weight: 700; padding: 0 4px; border-radius: 4px; color: #000; display: none; }
+        .tile .tag { position: absolute; left: 8px; top: 8px; font-size: 0.75em; font-weight: 700;
+                     padding: 1px 6px; border-radius: 4px; color: #000; display: none; }
         .tile.kite .tag { display: block; background: var(--kite); }
         .tile.unsure .tag { display: block; background: var(--unsure); }
         .tile.rider .tag { display: block; background: var(--rider); }
         .tile.wing .tag { display: block; background: var(--wing); }
-        .tile .p { color: var(--text); }
+        .tile .p { position: absolute; right: 8px; top: 8px; font-size: 0.75em; padding: 1px 5px;
+                   border-radius: 4px; background: rgba(0, 0, 0, 0.65); color: var(--text); }
         .bar { position: sticky; bottom: 0; background: var(--bg); padding: 10px 0;
                display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
         button.save { font-size: 1.05em; font-weight: 600; padding: 0.6em 1.2em; border: 0;
                       border-radius: 8px; background: var(--kite); color: #000; cursor: pointer; }
         button.day { font-size: 0.85em; padding: 0.35em 0.7em; border-radius: 6px; cursor: pointer;
                      background: var(--panel); color: var(--text); border: 1px solid #444; }
-        button.view { font: inherit; padding: 0.35em 0.7em; border-radius: 6px; cursor: pointer;
-                      background: var(--panel); color: var(--text); border: 1px solid #666; }
-        button.view[aria-pressed="true"] { background: var(--text); color: var(--bg); }
         .days { margin-top: 18px; }
         .group { grid-column: 1 / -1; color: var(--muted); font-size: 0.9em; margin: 6px 0 -2px;
                  padding-top: 8px; border-top: 1px solid #333; }
         .group:first-child { border-top: 0; padding-top: 0; }
         a.nav { color: var(--text); }
-        /* Inspect: enlarge the crop, then show its surroundings when needed. */
+        /* "where": the spot wider, to tap a kite that sits off-centre. */
         .fix { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 10; overflow: auto;
                background: rgba(0, 0, 0, 0.8); display: flex; justify-content: center;
                align-items: flex-start; padding: 16px; box-sizing: border-box; }
@@ -60,10 +54,7 @@
                   max-width: 520px; box-sizing: border-box; }
         .fixhead { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
         .fixhead p { margin: 0; }
-        .fixzoom { display: flex; gap: 6px; margin-top: 8px; font-size: 0.9em; }
-        .fixstage { position: relative; aspect-ratio: 1; overflow: hidden; margin: 8px 0 10px;
-                    cursor: crosshair; touch-action: manipulation; background: #000; }
-        .fixview { position: absolute; top: 0; left: 0; width: 100%; }
+        .fixstage { position: relative; margin: 10px 0; cursor: crosshair; touch-action: manipulation; }
         .fixstage img { display: block; width: 100%; aspect-ratio: 1; image-rendering: pixelated;
                         background: #000; }
         .sq { position: absolute; box-sizing: border-box; pointer-events: none; }
@@ -98,7 +89,7 @@
     {% if review %}
     <p class="help">
         Everything here is marked not kite, the ones the model thinks likeliest kites first (the
-        percentage). Tap any kite you missed (again for rider, wing, unsure) and save; the rest
+        corner number). Tap any kite you missed (again for rider, wing, unsure) and save; the rest
         stay as they are. A far-off dot you can't tell from its crop is better as unsure: unsure is
         left out of training.
         <a class="nav" href="/">Back to labelling</a>
@@ -118,11 +109,11 @@
         rider: wing foilers, windsurfers), again for unsure (amber), once more to clear. A kite
         foiler's kite is a kite.
         Save marks everything else on the page as not a kite.
-        The small image below each crop is the same spot a minute earlier. In Inspect, tap an
-        off-centre kite to save a crop centred on it, and this
+        The small inset is the same spot a minute earlier. "where" shows the spot wider: if a
+        kite sits off-centre in its crop, tap the kite there to save a crop centred on it, and this
         tile turns unsure so the off-centre one stays out of training.
         Each page holds the ones the model is least sure about, its likely kites first; the
-        percentage is its guess that it's a kite.
+        corner number is its guess that it's a kite.
         Crops it's sure about (under {{ '%d' % (sure_not * 100) }}% or {{ '%d' % (sure_kite * 100) }}% and up) are left
         out, apart from one in {{ check_every }} as a check; "show all" brings them back.
         <a class="nav" href="/?review=1">Review ones marked not kite</a> ·
@@ -133,11 +124,7 @@
     {% endif %}
 
     {% if todo %}
-    <div class="view-tools">
-        <button class="view" id="closeup" aria-pressed="false" aria-controls="grid">Close-up</button>
-        <span class="help" id="view-help">Use Inspect for a larger view.</span>
-    </div>
-    <div class="grid" id="grid">
+    <div class="grid">
         {% for c in todo %}
         {% if not review and not sure and c['kite_p'] is not none %}
         {% set prev_p = loop.previtem['kite_p'] if not loop.first else none %}
@@ -150,19 +137,13 @@
         <div class="tile" data-id="{{ c['id'] }}" data-cx="{{ c['cx'] }}" data-cy="{{ c['cy'] }}"
              data-ax="{{ c['ax'] }}" data-ay="{{ c['ay'] }}"
              data-x="{{ c['x'] }}" data-y="{{ c['y'] }}" data-w="{{ c['w'] }}" data-h="{{ c['h'] }}">
-            <div class="picture">
-                <img class="now" src="{% if c['loop'] %}/loop/{{ c['id'] }}.gif{% else %}/crop/{{ c['id'] }}.png{% endif %}" alt="candidate {{ c['id'] }}"{% if c['loop'] %} title="the next few seconds, double speed"{% endif %}>
-            </div>
+            <span class="tag"></span>
+            {% if c['kite_p'] is not none %}<span class="p" title="the model's P(kite)">{{ (c['kite_p'] * 100) | round | int }}%</span>{% endif %}
+            <img class="now" src="{% if c['loop'] %}/loop/{{ c['id'] }}.gif{% else %}/crop/{{ c['id'] }}.png{% endif %}" alt="candidate {{ c['id'] }}"{% if c['loop'] %} title="the next few seconds, double speed"{% endif %}>
+            <img class="prev" src="/crop/{{ c['id'] }}.png?prev=1" alt="a minute earlier">
             <div class="meta">
-                <img class="prev" src="/crop/{{ c['id'] }}.png?prev=1" alt="a minute earlier">
-                <div class="details">
-                    <div class="actions">
-                        <span class="tag"></span>
-                        {% if c['kite_p'] is not none %}<span class="p" title="the model's P(kite)">{{ (c['kite_p'] * 100) | round | int }}%</span>{% endif %}
-                        <a class="where" href="/context/{{ c['id'] }}.jpg" target="_blank" rel="noopener">Inspect</a>
-                    </div>
-                    <span>{{ c['taken'][5:16] }}{% if c['busy'] %} · busy{% endif %}{% if not review and c['changed'] %} · <span title="from the live finder: a public box unless the model learns otherwise">live</span>{% endif %}{% if c['search'] %} · <span title="found by the search model on the GPU">search</span>{% endif %}</span>
-                </div>
+                <span>{{ c['taken'][5:16] }}{% if c['busy'] %} · busy{% endif %}{% if not review and c['changed'] %} · <span title="from the live finder: a public box unless the model learns otherwise">live</span>{% endif %}{% if c['search'] %} · <span title="found by the search model on the GPU">search</span>{% endif %}</span>
+                <a class="where" href="/context/{{ c['id'] }}.jpg" target="_blank" rel="noopener">where</a>
             </div>
         </div>
         {% endfor %}
@@ -182,18 +163,14 @@
     {% endif %}
 
     <div class="fix" id="fix" hidden>
-        <div class="fixbox" role="dialog" aria-label="Inspect candidate">
+        <div class="fixbox" role="dialog" aria-label="Where it is">
             <div class="fixhead">
-                <p class="help">Tap the middle of the kite, rider or wing to centre a new crop.
-                    The dashed outline shows the original crop.</p>
+                <p class="help">Dashed: this tile's crop. Kite off-centre? Tap the middle of the kite
+                    (or a rider or wing). The preview is the crop that gets saved.</p>
                 <button class="x" id="fixclose" aria-label="Close">✕</button>
             </div>
-            <div class="fixzoom" role="group" aria-label="Inspect view">
-                <button class="view" id="fixnear" aria-pressed="true" aria-controls="fixstage">Crop</button>
-                <button class="view" id="fixwide" aria-pressed="false" aria-controls="fixstage">Surroundings</button>
-            </div>
             <div class="fixstage" id="fixstage">
-                <div class="fixview" id="fixview"><img id="fiximg" alt="the spot around this candidate"></div>
+                <img id="fiximg" alt="the spot around this candidate">
             </div>
             <div class="fixrow">
                 <canvas id="fixcrop" width="{{ crop }}" height="{{ crop }}" title="the crop that gets saved (the model sees it shrunk to 64 px)"></canvas>
@@ -228,13 +205,6 @@
         var SURE = {{ 'true' if sure else 'false' }};
         var STATES = SURE ? ['kite', '', 'rider', 'wing', 'unsure'] : ['', 'kite', 'rider', 'wing', 'unsure'];
         var tiles = Array.prototype.slice.call(document.querySelectorAll('.tile'));
-        var closeup = document.getElementById('closeup');
-        if (closeup) closeup.addEventListener('click', function () {
-            var zoomed = document.getElementById('grid').classList.toggle('close-up');
-            closeup.setAttribute('aria-pressed', zoomed);
-            document.getElementById('view-help').textContent = zoomed ? 'Turn off Close-up to check the edges.'
-                                                                     : 'Use Inspect for a larger view.';
-        });
         function summary() {
             var k = document.querySelectorAll('.tile.kite').length;
             var u = document.querySelectorAll('.tile.unsure').length;
@@ -289,30 +259,20 @@
             });
         });
 
-        // Inspect starts with the whole original crop and can show the surrounding frame.
-        // Clicks in either view use full-frame coordinates for /add.
+        // "where": the spot wider. Tapping a kite there saves a crop centred
+        // on it (POST /add, like the add page), and the tile, whose crop has
+        // the kite off-centre, turns unsure: unsure is left out of training.
         (function () {
             var AROUND = {{ around }}, CROP = {{ crop }}, FRAME_W = {{ frame_w }}, FRAME_H = {{ frame_h }};
             var fix = document.getElementById('fix'), img = document.getElementById('fiximg');
             var stage = document.getElementById('fixstage'), canvas = document.getElementById('fixcrop');
-            var view = document.getElementById('fixview'), close = document.getElementById('fixclose');
-            var near = document.getElementById('fixnear'), wide = document.getElementById('fixwide');
             var ctx = canvas.getContext('2d'), saveBtn = document.getElementById('fixsave');
             var statusEl = document.getElementById('fixstatus'), wider = document.getElementById('fixwider');
-            var tile = null, at = null, marks = [], newCrop = null, spot = null, original = null;
+            var tile = null, at = null, marks = [], newCrop = null, spot = null;
 
-            function cropAt(cx, cy, size) {
-                var half = Math.floor(size / 2);
-                return { x: Math.min(Math.max(cx - half, 0), FRAME_W - size),
-                         y: Math.min(Math.max(cy - half, 0), FRAME_H - size), size: size };
-            }
-            function showView(closer) {
-                var size = closer ? original.size : AROUND;
-                view.style.width = (AROUND / size * 100) + '%';
-                view.style.left = (closer ? (+tile.dataset.ax - original.x) / size * 100 : 0) + '%';
-                view.style.top = (closer ? (+tile.dataset.ay - original.y) / size * 100 : 0) + '%';
-                near.setAttribute('aria-pressed', closer);
-                wide.setAttribute('aria-pressed', !closer);
+            function cropAt(cx, cy) {
+                return { x: Math.min(Math.max(cx - CROP / 2, 0), FRAME_W - CROP),
+                         y: Math.min(Math.max(cy - CROP / 2, 0), FRAME_H - CROP) };
             }
             // Full-frame pixels to a square over the picture, in % of it.
             function square(cls, x, y, w, h) {
@@ -322,12 +282,12 @@
                 d.style.top = ((y - +tile.dataset.ay) / AROUND * 100) + '%';
                 d.style.width = (w / AROUND * 100) + '%';
                 d.style.height = (h / AROUND * 100) + '%';
-                view.appendChild(d);
+                stage.appendChild(d);
                 marks.push(d);
                 return d;
             }
             function preview(cx, cy) {
-                var o = cropAt(cx, cy, CROP);
+                var o = cropAt(cx, cy);
                 ctx.imageSmoothingEnabled = false;
                 ctx.clearRect(0, 0, CROP, CROP);
                 if (img.complete && img.naturalWidth)
@@ -340,31 +300,19 @@
                 marks.forEach(function (d) { d.remove(); });
                 marks = [];
                 newCrop = spot = null;
-                var size = t.querySelector('img.now').naturalWidth || CROP, pad = 2;
-                original = cropAt(+t.dataset.cx, +t.dataset.cy, size);
-                square('crop', original.x, original.y, size, size);
+                var o = cropAt(+t.dataset.cx, +t.dataset.cy), pad = 2;
+                square('crop', o.x, o.y, CROP, CROP);
                 square('box', +t.dataset.x - pad, +t.dataset.y - pad, +t.dataset.w + 2 * pad, +t.dataset.h + 2 * pad);
-                showView(true);
                 ctx.clearRect(0, 0, CROP, CROP);
                 var url = '/around/' + t.dataset.id + '.png';
                 img.onload = function () { if (tile === t && !at) preview(+t.dataset.cx, +t.dataset.cy); };
-                img.onerror = function () {
-                    if (tile === t) statusEl.textContent = 'The frame is unavailable. You can still label the saved crop on the page.';
-                };
+                if (img.getAttribute('src') === url && img.complete) img.onload(); else img.src = url;
                 wider.href = '/context/' + t.dataset.id + '.jpg';
                 saveBtn.disabled = true;
                 statusEl.textContent = '';
                 fix.hidden = false;
-                if (img.getAttribute('src') === url && img.complete) {
-                    if (img.naturalWidth) img.onload(); else img.onerror();
-                } else img.src = url;
-                close.focus();
             }
-            function shut() {
-                fix.hidden = true;
-                if (tile) tile.querySelector('.where').focus();
-                tile = null;
-            }
+            function shut() { fix.hidden = true; tile = null; }
 
             document.querySelectorAll('a.where').forEach(function (a) {
                 a.addEventListener('click', function (e) {
@@ -372,21 +320,19 @@
                     open(a.closest('.tile'));
                 });
             });
-            close.addEventListener('click', shut);
-            near.addEventListener('click', function () { showView(true); });
-            wide.addEventListener('click', function () { showView(false); });
+            document.getElementById('fixclose').addEventListener('click', shut);
             fix.addEventListener('click', function (e) { if (e.target === fix) shut(); });
             document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !fix.hidden) shut(); });
 
             stage.addEventListener('click', function (e) {
-                if (!tile || !img.complete || !img.naturalWidth) return;
+                if (!tile) return;
                 var r = img.getBoundingClientRect();
                 var px = Math.min(Math.max(Math.floor((e.clientX - r.left) / r.width * AROUND), 0), AROUND - 1);
                 var py = Math.min(Math.max(Math.floor((e.clientY - r.top) / r.height * AROUND), 0), AROUND - 1);
                 at = { x: +tile.dataset.ax + px, y: +tile.dataset.ay + py };
                 forget(newCrop);
                 forget(spot);
-                var o = cropAt(at.x, at.y, CROP);
+                var o = cropAt(at.x, at.y);
                 newCrop = square('newcrop', o.x, o.y, CROP, CROP);
                 spot = square('spot', at.x - 3, at.y - 3, 7, 7);
                 preview(at.x, at.y);

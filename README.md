@@ -70,7 +70,7 @@ Made-up `?t=` values redirect to the current slot. Upload stays ~0.3 Mbit/s what
 |---|---|
 | `:5000/preview` | the view with every candidate boxed and scored, search area, zones |
 | `:5000/stream`, `:5000/tracks.json` | full-rate MJPEG; latest 50 tracks |
-| `:5001/` | labelling: tap kite / rider / wing / unsure, Save marks the rest not kite. Shows crops the model is unsure of (P 0.02–0.98) plus 1 in 20 of the rest as a check. **Show all** lists everything. **Sure kites** (`?sure=1`) lists the 98%+ crops pre-marked kite. Tap a sail once to mark it not kite. **Close-up** zooms the grid. **Inspect** enlarges the full crop and lets you re-centre an off-centre kite. Review mode lists "not kite" by score. |
+| `:5001/` | labelling: tap kite / rider / wing / unsure, Save marks the rest not kite. Shows only crops the model is unsure of (P 0.02–0.98) plus 1 in 20 of the rest as a check; **show all** lists everything. **sure kites** (`?sure=1`) lists the 98%+ crops pre-marked kite: tap a sail once to make it not kite, Save keeps the rest. **where** re-centres an off-centre kite. Review mode lists "not kite" by score |
 | `:5001/add` | click in a kite the finder missed |
 | `:5001/tracks` | day map of tracks, kites per zone, wind |
 
