@@ -70,7 +70,7 @@ Made-up `?t=` values redirect to the current slot. Upload stays ~0.3 Mbit/s what
 |---|---|
 | `:5000/preview` | the view with every candidate boxed and scored, search area, zones |
 | `:5000/stream`, `:5000/tracks.json` | full-rate MJPEG; latest 50 tracks |
-| `:5001/` | labelling: tap kite / rider / wing / unsure, Save marks the rest not kite. Shows only crops the model is unsure of (P 0.02–0.98) plus 1 in 20 of the rest as a check; **show all** lists everything. **sure kites** (`?sure=1`) lists the 98%+ crops pre-marked kite: tap a sail once to make it not kite, Save keeps the rest. **where** re-centres an off-centre kite. Review mode lists "not kite" by score |
+| `:5001/` | labelling: tap kite / rider / wing / unsure, Save marks the rest not kite. Shows crops the model is unsure of (P 0.02–0.98) plus 1 in 20 of the rest as a check. **Show all** lists everything. **Sure kites** (`?sure=1`) lists the 98%+ crops pre-marked kite. Tap a sail once to mark it not kite. **Close-up** zooms the grid. **Inspect** enlarges the full crop and lets you re-centre an off-centre kite. Review mode lists "not kite" by score. |
 | `:5001/add` | click in a kite the finder missed |
 | `:5001/tracks` | day map of tracks, kites per zone, wind |
 
@@ -127,7 +127,7 @@ Trained on the laptop (Apple M1). One training at a time and at most two replays
 
 The Jetson's address goes in an untracked `mise.local.toml` (`KITECAM_HOST`).
 
-**Live now:** CNN r10b (`bd520289`, 15 Dec 2026): all labels (~3,800 kites) plus 2,604 easy and 492 hard mined not-kites (racing dinghies, a sailing school, the moored fleet). Search net v3 (old-lens data).
+**Live now** is CNN `7bc2268d` (17 Dec 2026). It used all synced labels (4,164 kite crops) and the existing mined negatives. Hard negatives made up 20% of training draws and included 89 hand-labelled false positives. Search net v3 uses old-lens data.
 
 ### Retraining, step by step
 
