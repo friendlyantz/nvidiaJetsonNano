@@ -88,7 +88,6 @@ KEEP_DAYS = 30
 # To tell what's new, the previous sample must be about a minute old.
 MAX_GAP_S = 150
 PAGE_SIZE = 48
-LIKELY_P = 0.7    # crops the model calls kites at this P or more come first in the queue
 # The queue leaves out crops the model is sure about (P under SURE_NOT_P or at
 # least SURE_KITE_P), apart from one in CHECK_EVERY as a check that it's still
 # right. On 14 Dec 2026, 85% of the day's ~2,900 crops were that sure, and a
@@ -642,18 +641,13 @@ def index():
                 " WHERE label IS NULL AND kite_p >= ? ORDER BY taken DESC, kite_p LIMIT ?",
                 (SURE_KITE_P, PAGE_SIZE)).fetchall()
         else:
-            # The model's likely kites first (P >= LIKELY_P): they're few, and
-            # they're what reaches the public page, so a yes or no on each
-            # counts most. Then the ones it's least sure about (P nearest
-            # 0.5), which teach it the most. The confident not-kites, the
-            # bulk, come last. Without a model, or for crops it hasn't
-            # scored yet: quiet spots first, newest first. Only the QUEUED
-            # ones, unless ?all=1.
+            # Start with the least certain scores. Unscored crops come
+            # after them, with quiet spots first and the newest first.
             todo = conn.execute(
                 "SELECT id, taken, score, busy, kite_p, changed, x, y, w, h, crop FROM candidates WHERE "
                 + ("label IS NULL" if show_all else QUEUED) +
-                " ORDER BY kite_p IS NULL, kite_p < ?, ABS(kite_p - 0.5), busy, taken DESC, score DESC LIMIT ?",
-                (LIKELY_P, PAGE_SIZE)).fetchall()
+                " ORDER BY kite_p IS NULL, ABS(kite_p - 0.5), busy, taken DESC, score DESC, id DESC LIMIT ?",
+                (PAGE_SIZE,)).fetchall()
         counts = {row[0]: row[1] for row in conn.execute(
             "SELECT IFNULL(label, -1), COUNT(*) FROM candidates GROUP BY label")}
         queued = conn.execute("SELECT COUNT(*) FROM candidates WHERE " + QUEUED).fetchone()[0]
@@ -672,10 +666,6 @@ def index():
         c["search"] = crop_file.endswith("_search.png")
         if review:
             c["review_state"] = REVIEW_STATES.get(c["label"], "not-rider")
-    # A 10% and a 90% are equally unsure, so a page mixes the two. Shown with
-    # the model's likely kites first, the real kites to tap sit together.
-    if not rider_view and not review and not sure:
-        todo.sort(key=lambda c: (c["kite_p"] is None, -(c["kite_p"] or 0)))
     for c in todo:
         c["ax"], c["ay"] = around_origin(c["cx"], c["cy"])
     return render_template("label.html", todo=todo, days=days, frames=frames,

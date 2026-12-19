@@ -70,7 +70,7 @@ Made-up `?t=` values redirect to the current slot. Upload stays ~0.3 Mbit/s what
 |---|---|
 | `:5000/preview` | the view with every candidate boxed and scored, search area, zones |
 | `:5000/stream`, `:5000/tracks.json` | full-rate MJPEG; latest 50 tracks |
-| `:5001/` | labelling: tap kite / rider / wing / unsure, Save marks the rest not kite. Shows only crops the model is unsure of (P 0.02–0.98) plus 1 in 20 of the rest as a check; **show all** lists everything. **sure kites** (`?sure=1`) lists the 98%+ crops pre-marked kite: tap a sail once to make it not kite, Save keeps the rest. **where** re-centres an off-centre kite. Review mode lists "not kite" by score |
+| `:5001/` | **Kites** shows scores closest to 50% first. Cards at 50% or above start as Kite; lower and unscored cards start as Not kite. Tap to correct a label, then choose Save page. The queue shows scores from 2% to under 98% plus 1 in 20 of the rest; **show all** lists every unlabelled crop. **Sure kites** lists the 98%+ crops. |
 | `:5001/?view=riders` | **Riders** shows pending crops with rider scores closest to 50% first. Tap to mark a rider or unsure. **Save page** marks the remaining crops as **Not rider**, leaving them available on Kites. Use **where** or **Add a rider** to save a crop centred on a missed person. |
 | `:5001/add` | click in a kite the finder missed |
 | `:5001/tracks` | day map of tracks, kites per zone, wind |

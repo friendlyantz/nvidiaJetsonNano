@@ -44,9 +44,6 @@
         button.day { font-size: 0.85em; padding: 0.35em 0.7em; border-radius: 6px; cursor: pointer;
                      background: var(--panel); color: var(--text); border: 1px solid #444; }
         .days { margin-top: 18px; }
-        .group { grid-column: 1 / -1; color: var(--muted); font-size: 0.9em; margin: 6px 0 -2px;
-                 padding-top: 8px; border-top: 1px solid #333; }
-        .group:first-child { border-top: 0; padding-top: 0; }
         a.nav { color: var(--text); }
         /* "where": the spot wider, to tap a kite that sits off-centre. */
         .fix { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 10; overflow: auto;
@@ -133,16 +130,12 @@
     </p>
     {% else %}
     <p class="help">
-        Tap the kites (green). Tap again for a rider (blue: a person in the water, usually the
-        dark spot below-left of a kite), again for a wing (violet: a handheld wing or sail at the
-        rider: wing foilers, windsurfers), again for unsure (amber), once more for not kite (red). A kite
-        foiler's kite is a kite.
-        Every tile starts as red Not kite. Save page keeps that label on untouched tiles.
+        Scores closest to 50% come first. Cards at 50% or above start as Kite (green).
+        Lower scores and unscored cards start as Not kite (red). Tap to change the label.
+        Save page records the labels shown.
         The small inset is the same spot a minute earlier. "where" shows the spot wider: if a
         kite sits off-centre in its crop, tap the kite there to save a crop centred on it, and this
         tile turns unsure so the off-centre one stays out of training.
-        Each page holds the ones the model is least sure about, its likely kites first; the
-        corner number is its guess that it's a kite.
         Crops it's sure about (under {{ '%d' % (sure_not * 100) }}% or {{ '%d' % (sure_kite * 100) }}% and up) are left
         out, apart from one in {{ check_every }} as a check; "show all" brings them back.
         <a class="nav" href="/add">Add a kite the finder missed</a> ·
@@ -154,18 +147,10 @@
     {% if todo %}
     <div class="grid">
         {% for c in todo %}
-        {% if not rider_view and not review and not sure and c['kite_p'] is not none %}
-        {% set prev_p = loop.previtem['kite_p'] if not loop.first else none %}
-        {% if c['kite_p'] >= 0.5 and loop.first %}
-        <p class="group">The model thinks these are kites: tap each real one.</p>
-        {% elif c['kite_p'] < 0.5 and (loop.first or prev_p is none or prev_p >= 0.5) %}
-        <p class="group">The model thinks these aren't kites: tap any that are.</p>
-        {% endif %}
-        {% endif %}
         {% set state = '' %}
         {% if review %}{% set state = c['review_state'] %}
         {% elif rider_view and c['rider_score'] is not none and c['rider_score'] < 0.5 %}{% set state = 'not-rider' %}
-        {% elif not rider_view and not sure %}{% set state = 'not' %}
+        {% elif not rider_view and not sure %}{% set state = 'kite' if c['kite_p'] is not none and c['kite_p'] >= 0.5 else 'not' %}
         {% endif %}
         {% set state_name = 'not kite' if state == 'not' else ('not rider' if state == 'not-rider' else state) %}
         <div class="tile{% if state %} {{ state }}{% endif %}" data-id="{{ c['id'] }}"
@@ -179,7 +164,10 @@
             {% if c['rider_score'] is not none %}<span class="p" title="the model's P(rider)">{{ (c['rider_score'] * 100) | round | int }}%</span>{% endif %}
             {% elif review %}
             {% if c['review_score'] is not none %}<span class="p" title="the model's P({{ review[1] }})">{{ (c['review_score'] * 100) | round | int }}%</span>{% endif %}
-            {% elif c['kite_p'] is not none %}<span class="p" title="the model's P(kite)">{{ (c['kite_p'] * 100) | round | int }}%</span>{% endif %}
+            {% elif c['kite_p'] is not none %}
+            {% set p = c['kite_p'] %}
+            <span class="p" title="the model's P(kite)">{{ '%.2f' | format(p * 100) if 0.495 <= p < 0.505 else (p * 100) | round | int }}%</span>
+            {% endif %}
             <img class="now" src="{% if c['loop'] %}/loop/{{ c['id'] }}.gif{% else %}/crop/{{ c['id'] }}.png{% endif %}" alt="candidate {{ c['id'] }}"{% if c['loop'] %} title="the next few seconds, double speed"{% endif %}>
             <img class="prev" src="/crop/{{ c['id'] }}.png?prev=1" alt="a minute earlier">
             <div class="meta">
@@ -249,7 +237,7 @@
         var SURE = {{ 'true' if sure else 'false' }};
         var STATES = ['not', 'kite', 'rider', 'wing', 'unsure'];
         if (RIDER_VIEW) STATES = ['not-rider', 'rider', 'unsure'];
-        if (SURE) STATES = ['kite', 'not', 'rider', 'wing', 'unsure'];
+        var KITE_FIRST = ['kite', 'not', 'rider', 'wing', 'unsure'];
         var tiles = Array.prototype.slice.call(document.querySelectorAll('.tile'));
         var save = document.getElementById('save');
         function summary() {
@@ -279,6 +267,7 @@
         }
         tiles.forEach(function (t) {
             var states = t.dataset.original === 'not-rider' ? ['not-rider', 'rider', 'unsure', 'clear'] : STATES;
+            if (SURE || (!REVIEW && t.dataset.state === 'kite')) states = KITE_FIRST;
             function cycle() {
                 var i = states.indexOf(t.dataset.state || states[0]);
                 setState(t, states[(i + 1) % states.length]);
