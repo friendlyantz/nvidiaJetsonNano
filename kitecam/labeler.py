@@ -115,6 +115,14 @@ SAMPLE_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}/\d{6}(_band_\d+_\d+)?\.jpg$")
 # kite foiler's kite is still KITE and the person still RIDER.
 NOT_KITE, KITE, UNSURE, RIDER, WING = 0, 1, 2, 3, 4
 RIDER_QUEUE = "label IS NULL OR label = %d" % NOT_KITE
+REVIEW_FILTERS = {
+    "kites": (KITE, "kite", "Kite labels"),
+    "riders": (RIDER, "rider", "Rider labels"),
+    "missed-kites": (NOT_KITE, "kite", "Possible missed kites"),
+    "missed-riders": (NOT_KITE, "rider", "Possible missed riders"),
+}
+LABEL_CHOICES = (("not", "Not kite"), ("kite", "Kite"), ("rider", "Rider"), ("wing", "Wing"), ("unsure", "Unsure"))
+REVIEW_STATES = {NOT_KITE: "not", KITE: "kite", RIDER: "rider"}
 AREA_BGR = (233, 133, 144)  # #9085e9, violet: named areas like west beach
 
 # Wind from a nearby official station, for the spot-conditions work. The
@@ -311,10 +319,7 @@ class Scanner:
 
     def load_model(self):
         # The live detector's model, reloaded when a new one is deployed.
-        try:
-            mtime = os.stat(finder.MODEL_PATH).st_mtime_ns
-        except OSError:
-            mtime = None
+        mtime = model_mtime(finder.MODEL_PATH)
         if mtime != self.model_mtime:
             self.model_mtime = mtime
             self.model = finder.KiteModel.load(finder.MODEL_PATH) if mtime else None
@@ -323,32 +328,32 @@ class Scanner:
     def score(self):
         """P(kite) for crops the current model hasn't scored yet: new ones,
         and all of them again after a new model is deployed. Unlabelled crops
-        first (the labelling order), then the ones marked not kite (the
-        review order: the model's likeliest kites first)."""
+        first, then positives for review, then crops marked not kite."""
         self.load_model()
         if self.model is None:
             return
-        self.score_crops(self.model, self.model_mtime, "kite_p", "p_model")
+        self.score_crops(self.model, self.model_mtime, "kite_p", "p_model", KITE)
 
     def score_riders(self):
-        mtime = rider_model_mtime()
+        mtime = model_mtime(RIDER_MODEL_PATH)
         if mtime != self.rider_model_mtime:
             self.rider_model = finder.CropModel.load(RIDER_MODEL_PATH) if mtime is not None else None
             self.rider_model_mtime = mtime
         if self.rider_model is not None:
             try:
-                self.score_crops(self.rider_model, mtime, "rider_p", "rider_model", RIDER_SCORE_BATCHES)
+                self.score_crops(self.rider_model, mtime, "rider_p", "rider_model", RIDER, RIDER_SCORE_BATCHES)
             except cv2.error:
                 self.rider_model = None
                 traceback.print_exc()
 
-    def score_crops(self, model, mtime, probability, version, batches=None):
+    def score_crops(self, model, mtime, probability, version, positive, batches=None):
         while batches is None or batches > 0:
             with closing(connect()) as conn:
                 rows = conn.execute(
-                    "SELECT id, crop FROM candidates WHERE (" + RIDER_QUEUE + ")"
-                    " AND ({0} IS NULL OR {0} != ?) ORDER BY label IS NOT NULL, id DESC LIMIT ?".format(version),
-                    (mtime, SCORE_BATCH)).fetchall()
+                    "SELECT id, crop FROM candidates WHERE (label IS NULL OR label IN (?, ?))"
+                    " AND ({0} IS NULL OR {0} != ?)".format(version) +
+                    " ORDER BY label IS NOT NULL, label = ?, id DESC LIMIT ?",
+                    (positive, NOT_KITE, mtime, NOT_KITE, SCORE_BATCH)).fetchall()
             if not rows:
                 return
             crops = [cv2.imread(r["crop"]) for r in rows]
@@ -472,9 +477,9 @@ class Scanner:
             conn.commit()
 
 
-def rider_model_mtime():
+def model_mtime(path):
     try:
-        return os.stat(RIDER_MODEL_PATH).st_mtime_ns
+        return os.stat(path).st_mtime_ns
     except OSError:
         return None
 
@@ -597,14 +602,12 @@ def candidate(cid):
 
 @app.route("/")
 def index():
-    # ?review=1 pages through what's already marked not kite, the ones the
-    # model thinks likeliest kites first, to catch any that were missed (far
-    # dots that Save marked not kite, mostly). It learned from these labels,
-    # so a high P here means it still disagrees with the label. Crops it
-    # hasn't scored yet come last, strongest first.
     rider_view = request.args.get("view") == "riders"
-    rider_version = rider_model_mtime() if rider_view else None
-    review = request.args.get("review") == "1" and not rider_view
+    review_key = request.args.get("review")
+    if review_key == "1":
+        review_key = "missed-kites"
+    review = REVIEW_FILTERS.get(review_key) if not rider_view else None
+    rider_version = model_mtime(RIDER_MODEL_PATH) if rider_view or (review and review[1] == "rider") else None
     show_all = request.args.get("all") == "1"
     # ?sure=1 lists the crops the model is sure are kites (SURE_KITE_P+),
     # newest first, each starting as a kite: a sail it's sure about is its
@@ -620,10 +623,16 @@ def index():
                 " ORDER BY rider_score IS NULL, rider_score DESC, label IS NOT NULL, taken DESC, id DESC"
                 " LIMIT ? OFFSET ?", (rider_version, PAGE_SIZE + 1, page * PAGE_SIZE)).fetchall()
         elif review:
+            label, target, _ = review
+            probability, version = ("rider_p", "rider_model") if target == "rider" else ("kite_p", "p_model")
+            mtime = rider_version if target == "rider" else model_mtime(finder.MODEL_PATH)
+            order = "DESC" if label == NOT_KITE else "ASC"
             todo = conn.execute(
-                "SELECT id, taken, score, busy, kite_p, x, y, w, h, crop FROM candidates WHERE label = ?"
-                " ORDER BY kite_p IS NULL, kite_p DESC, score DESC, taken DESC LIMIT ? OFFSET ?",
-                (NOT_KITE, PAGE_SIZE, page * PAGE_SIZE)).fetchall()
+                "SELECT id, taken, busy, x, y, w, h, crop,"
+                " CASE WHEN %s = ? THEN %s END AS review_score" % (version, probability) +
+                " FROM candidates WHERE label = ? ORDER BY review_score IS NULL,"
+                " review_score %s, taken DESC, id DESC LIMIT ? OFFSET ?" % order,
+                (mtime, label, PAGE_SIZE + 1, page * PAGE_SIZE)).fetchall()
         elif sure:
             todo = conn.execute(
                 "SELECT id, taken, score, busy, kite_p, changed, x, y, w, h, crop FROM candidates"
@@ -651,7 +660,7 @@ def index():
             "SELECT substr(taken, 1, 10) AS day, COUNT(*) AS n FROM candidates"
             " WHERE label IS NULL GROUP BY day ORDER BY day DESC").fetchall()
         frames = conn.execute("SELECT COUNT(*), MAX(taken) FROM frames").fetchone()
-    more = len(todo) > PAGE_SIZE if rider_view else review and len(todo) == PAGE_SIZE
+    more = len(todo) > PAGE_SIZE
     todo = todo[:PAGE_SIZE]
     todo = [dict(c, cx=c["x"] + c["w"] // 2, cy=c["y"] + c["h"] // 2) for c in todo]
     for c in todo:
@@ -666,6 +675,9 @@ def index():
         c["ax"], c["ay"] = around_origin(c["cx"], c["cy"])
     return render_template("label.html", todo=todo, days=days, frames=frames,
                            review=review, page=page, more=more, show_all=show_all, sure=sure,
+                           review_key=review_key, review_filters=REVIEW_FILTERS, label_choices=LABEL_CHOICES,
+                           review_state=REVIEW_STATES[review[0]] if review else None,
+                           page_query="view=riders" if rider_view else "review=%s" % review_key,
                            rider_view=rider_view, has_rider_model=rider_version is not None,
                            sure_count=sure_count,
                            queued=queued, hidden=counts.get(-1, 0) - queued,
