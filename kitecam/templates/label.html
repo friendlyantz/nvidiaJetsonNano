@@ -137,7 +137,7 @@
         dark spot below-left of a kite), again for a wing (violet: a handheld wing or sail at the
         rider: wing foilers, windsurfers), again for unsure (amber), once more for not kite (red). A kite
         foiler's kite is a kite.
-        Kite scores under 50% start with a red Not kite label. Save page marks all untouched tiles as not kite.
+        Every tile starts as red Not kite. Save page keeps that label on untouched tiles.
         The small inset is the same spot a minute earlier. "where" shows the spot wider: if a
         kite sits off-centre in its crop, tap the kite there to save a crop centred on it, and this
         tile turns unsure so the off-centre one stays out of training.
@@ -165,7 +165,7 @@
         {% set state = '' %}
         {% if review %}{% set state = c['review_state'] %}
         {% elif rider_view and c['rider_score'] is not none and c['rider_score'] < 0.5 %}{% set state = 'not-rider' %}
-        {% elif not rider_view and not sure and c['kite_p'] is not none and c['kite_p'] < 0.5 %}{% set state = 'not' %}
+        {% elif not rider_view and not sure %}{% set state = 'not' %}
         {% endif %}
         {% set state_name = 'not kite' if state == 'not' else ('not rider' if state == 'not-rider' else state) %}
         <div class="tile{% if state %} {{ state }}{% endif %}" data-id="{{ c['id'] }}"
