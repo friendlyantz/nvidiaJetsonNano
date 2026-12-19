@@ -618,9 +618,8 @@ def prep(crops):
     return np.ascontiguousarray((x / 64.0).transpose(0, 3, 1, 2))
 
 
-class KiteModel:
-    """P(kite) for candidate crops, with OpenCV's dnn module (no PyTorch on
-    the Jetson). The file is the ONNX that train.py writes."""
+class CropModel:
+    """Binary crop classifier exported by train.py, run through OpenCV."""
 
     def __init__(self, path):
         self.net = cv2.dnn.readNetFromONNX(path)
@@ -633,12 +632,17 @@ class KiteModel:
         try:
             return cls(path)
         except cv2.error as e:
-            print("kite model not loaded: %s" % e, flush=True)
+            print("crop model %s not loaded: %s" % (path, e), flush=True)
             return None
 
-    def p_kite(self, crops):
+    def p_positive(self, crops):
         self.net.setInput(prep(crops))
         return [float(p) for p in self.net.forward()[:, 1]]
+
+
+class KiteModel(CropModel):
+    def p_kite(self, crops):
+        return self.p_positive(crops)
 
 
 def track_p(track):

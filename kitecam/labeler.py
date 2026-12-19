@@ -5,8 +5,8 @@ A background thread runs the finder on each new sample frame that
 webcam/app.py saves, keeps a small crop of every candidate and lists them in a
 SQLite database. The page shows the crops: tap the kites, save, and everything
 else on the page counts as not a kite. Those labels train the kite model.
-Once a model is live, it scores each unlabelled crop and the page shows the
-ones it is least sure about first: those labels teach it the most. Kites the
+Once a kite model is live, it scores each unlabelled crop. The rider queue
+uses a separate rider model and saves only the riders selected. Kites the
 finder misses (white ones against the far shore, mostly) can be added by hand
 on /add: click one on a recent sample and its crop is saved, labelled. A
 tile whose kite sits off-centre can be fixed from its "where" view: tap the
@@ -51,6 +51,9 @@ SCAN_EVERY_S = 20
 # Unlabelled crops scored per model call; a short rest between calls keeps
 # the rescoring after a new model off the live detector's back.
 SCORE_BATCH = 64
+RIDER_MODEL_PATH = os.environ.get("KITECAM_RIDER_MODEL", "/srv/kitecam/models/rider.onnx")
+# Backfill a few batches per scan so old labels don't delay new samples.
+RIDER_SCORE_BATCHES = 8
 # The live detector finds candidates by what changed (finder.find_changed).
 # Of those, each sample adds the ones the model thinks might be kites, up to
 # CHANGED_PER_SAMPLE: missed kites, and the mistakes the live view would
@@ -111,6 +114,7 @@ SAMPLE_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}/\d{6}(_band_\d+_\d+)?\.jpg$")
 # WING: a handheld wing or sail at the rider (wing foilers, windsurfers). A
 # kite foiler's kite is still KITE and the person still RIDER.
 NOT_KITE, KITE, UNSURE, RIDER, WING = 0, 1, 2, 3, 4
+RIDER_QUEUE = "label IS NULL OR label = %d" % NOT_KITE
 AREA_BGR = (233, 133, 144)  # #9085e9, violet: named areas like west beach
 
 # Wind from a nearby official station, for the spot-conditions work. The
@@ -179,6 +183,8 @@ CREATE TABLE IF NOT EXISTS candidates (
     labelled_at TEXT,
     kite_p REAL,    -- the model's P(kite), for unlabelled and not-kite crops; NULL without a model
     p_model INTEGER, -- st_mtime_ns of the model file that gave kite_p
+    rider_p REAL,
+    rider_model INTEGER, -- st_mtime_ns of the model file that gave rider_p
     added INTEGER,  -- 1: added by hand on /add (the finder missed it)
     changed INTEGER -- 1: from the live finder (what changed), kept because the model thought kite
 );
@@ -198,7 +204,8 @@ def connect():
 def migrate(conn):
     """Columns added since the table was first made."""
     have = [r[1] for r in conn.execute("PRAGMA table_info(candidates)")]
-    for name, kind in (("kite_p", "REAL"), ("p_model", "INTEGER"), ("added", "INTEGER"), ("changed", "INTEGER")):
+    for name, kind in (("kite_p", "REAL"), ("p_model", "INTEGER"), ("added", "INTEGER"), ("changed", "INTEGER"),
+                       ("rider_p", "REAL"), ("rider_model", "INTEGER")):
         if name not in have:
             conn.execute("ALTER TABLE candidates ADD COLUMN %s %s" % (name, kind))
     conn.commit()
@@ -291,6 +298,8 @@ class Scanner:
         self.water_mtime = None
         self.model = None
         self.model_mtime = None
+        self.rider_model = None
+        self.rider_model_mtime = None
 
     def load_water(self):
         # Reloaded when water.json changes, e.g. after the camera moves.
@@ -319,24 +328,41 @@ class Scanner:
         self.load_model()
         if self.model is None:
             return
-        while True:
+        self.score_crops(self.model, self.model_mtime, "kite_p", "p_model")
+
+    def score_riders(self):
+        mtime = rider_model_mtime()
+        if mtime != self.rider_model_mtime:
+            self.rider_model = finder.CropModel.load(RIDER_MODEL_PATH) if mtime is not None else None
+            self.rider_model_mtime = mtime
+        if self.rider_model is not None:
+            try:
+                self.score_crops(self.rider_model, mtime, "rider_p", "rider_model", RIDER_SCORE_BATCHES)
+            except cv2.error:
+                self.rider_model = None
+                traceback.print_exc()
+
+    def score_crops(self, model, mtime, probability, version, batches=None):
+        while batches is None or batches > 0:
             with closing(connect()) as conn:
                 rows = conn.execute(
-                    "SELECT id, crop FROM candidates WHERE (label IS NULL OR label = ?)"
-                    " AND (p_model IS NULL OR p_model != ?) ORDER BY label IS NOT NULL, id DESC LIMIT ?",
-                    (NOT_KITE, self.model_mtime, SCORE_BATCH)).fetchall()
+                    "SELECT id, crop FROM candidates WHERE (" + RIDER_QUEUE + ")"
+                    " AND ({0} IS NULL OR {0} != ?) ORDER BY label IS NOT NULL, id DESC LIMIT ?".format(version),
+                    (mtime, SCORE_BATCH)).fetchall()
             if not rows:
                 return
             crops = [cv2.imread(r["crop"]) for r in rows]
             ok = [i for i, c in enumerate(crops) if c is not None and c.shape[:2] in ((finder.CUT,) * 2, (finder.CROP,) * 2)]
             ps = [None] * len(rows)
             if ok:
-                for i, p in zip(ok, self.model.p_kite([crops[i] for i in ok])):
+                for i, p in zip(ok, model.p_positive([crops[i] for i in ok])):
                     ps[i] = round(p, 4)
             with db_lock, closing(connect()) as conn:
-                conn.executemany("UPDATE candidates SET kite_p = ?, p_model = ? WHERE id = ?",
-                                 [(p, self.model_mtime, r["id"]) for p, r in zip(ps, rows)])
+                conn.executemany("UPDATE candidates SET %s = ?, %s = ? WHERE id = ?" % (probability, version),
+                                 [(p, mtime, r["id"]) for p, r in zip(ps, rows)])
                 conn.commit()
+            if batches is not None:
+                batches -= 1
             time.sleep(0.5)
 
     def scan(self):
@@ -446,12 +472,20 @@ class Scanner:
             conn.commit()
 
 
+def rider_model_mtime():
+    try:
+        return os.stat(RIDER_MODEL_PATH).st_mtime_ns
+    except OSError:
+        return None
+
+
 def scan_forever():
     scanner = Scanner()
     pruned = None
     while True:
         try:
             scanner.scan()
+            scanner.score_riders()
             scanner.score()
             if pruned != datetime.date.today():
                 pruned = datetime.date.today()
@@ -568,15 +602,24 @@ def index():
     # dots that Save marked not kite, mostly). It learned from these labels,
     # so a high P here means it still disagrees with the label. Crops it
     # hasn't scored yet come last, strongest first.
-    review = request.args.get("review") == "1"
+    rider_view = request.args.get("view") == "riders"
+    rider_version = rider_model_mtime() if rider_view else None
+    review = request.args.get("review") == "1" and not rider_view
     show_all = request.args.get("all") == "1"
     # ?sure=1 lists the crops the model is sure are kites (SURE_KITE_P+),
     # newest first, each starting as a kite: a sail it's sure about is its
     # costliest mistake (a public clip) and teaches it the most.
-    sure = request.args.get("sure") == "1" and not review
+    sure = request.args.get("sure") == "1" and not review and not rider_view
     page = max(0, request.args.get("page", 0, type=int))
     with closing(connect()) as conn:
-        if review:
+        if rider_view:
+            todo = conn.execute(
+                "SELECT id, taken, busy, x, y, w, h, crop,"
+                " CASE WHEN rider_model = ? THEN rider_p END AS rider_score"
+                " FROM candidates WHERE " + RIDER_QUEUE +
+                " ORDER BY rider_score IS NULL, rider_score DESC, label IS NOT NULL, taken DESC, id DESC"
+                " LIMIT ? OFFSET ?", (rider_version, PAGE_SIZE + 1, page * PAGE_SIZE)).fetchall()
+        elif review:
             todo = conn.execute(
                 "SELECT id, taken, score, busy, kite_p, x, y, w, h, crop FROM candidates WHERE label = ?"
                 " ORDER BY kite_p IS NULL, kite_p DESC, score DESC, taken DESC LIMIT ? OFFSET ?",
@@ -608,7 +651,8 @@ def index():
             "SELECT substr(taken, 1, 10) AS day, COUNT(*) AS n FROM candidates"
             " WHERE label IS NULL GROUP BY day ORDER BY day DESC").fetchall()
         frames = conn.execute("SELECT COUNT(*), MAX(taken) FROM frames").fetchone()
-    more = review and len(todo) == PAGE_SIZE
+    more = len(todo) > PAGE_SIZE if rider_view else review and len(todo) == PAGE_SIZE
+    todo = todo[:PAGE_SIZE]
     todo = [dict(c, cx=c["x"] + c["w"] // 2, cy=c["y"] + c["h"] // 2) for c in todo]
     for c in todo:
         crop_file = c.get("crop") or ""
@@ -616,12 +660,13 @@ def index():
         c["search"] = crop_file.endswith("_search.png")
     # A 10% and a 90% are equally unsure, so a page mixes the two. Shown with
     # the model's likely kites first, the real kites to tap sit together.
-    if not review and not sure:
+    if not rider_view and not review and not sure:
         todo.sort(key=lambda c: (c["kite_p"] is None, -(c["kite_p"] or 0)))
     for c in todo:
         c["ax"], c["ay"] = around_origin(c["cx"], c["cy"])
     return render_template("label.html", todo=todo, days=days, frames=frames,
                            review=review, page=page, more=more, show_all=show_all, sure=sure,
+                           rider_view=rider_view, has_rider_model=rider_version is not None,
                            sure_count=sure_count,
                            queued=queued, hidden=counts.get(-1, 0) - queued,
                            sure_not=SURE_NOT_P, sure_kite=SURE_KITE_P, check_every=CHECK_EVERY,
@@ -925,12 +970,22 @@ def tracks_map():
 def save_labels():
     data = request.get_json(force=True)
     stamp = now_text()
+    if data.get("riders_only") is True:
+        with db_lock, closing(connect()) as conn:
+            cursor = conn.executemany(
+                "UPDATE candidates SET label = ?, labelled_at = ? WHERE id = ? AND (" + RIDER_QUEUE + ")",
+                [(RIDER, stamp, int(cid)) for cid in data.get("rider", [])])
+            conn.commit()
+        return jsonify(saved=cursor.rowcount)
     updates = [(value, stamp, int(cid))
                for key, value in (("kite", KITE), ("rider", RIDER), ("wing", WING), ("unsure", UNSURE),
                                   ("not", NOT_KITE))
                for cid in data.get(key, [])]
+    implicit_not = data.get("implicit_not") is True
     with db_lock, closing(connect()) as conn:
-        conn.executemany("UPDATE candidates SET label = ?, labelled_at = ? WHERE id = ?", updates)
+        conn.executemany("UPDATE candidates SET label = ?, labelled_at = ? WHERE id = ?"
+                         " AND (NOT ? OR label IS NULL)",
+                         [(value, stamp, cid, implicit_not and value == NOT_KITE) for value, stamp, cid in updates])
         conn.commit()
     return jsonify(saved=len(updates))
 
@@ -964,6 +1019,7 @@ def add_page():
     with open(WATER_PATH) as f:
         water_box = cv2.boundingRect(np.array(json.load(f)["polygon"], np.int32))
     return render_template("add.html", sample=os.path.relpath(path, SAMPLES_DIR), x0=x0, y0=y0,
+                           rider_view=request.args.get("view") == "riders",
                            water_box=[int(v) for v in water_box],
                            taken=taken.strftime("%Y-%m-%d %H:%M:%S"),
                            minutes_ago=int((datetime.datetime.now() - taken).total_seconds() // 60),
@@ -1010,17 +1066,18 @@ def add_kite():
     if frame is None or taken is None or not (0 <= cx < frame.shape[1] and 0 <= cy < frame.shape[0]):
         abort(400)
 
-    with closing(connect()) as conn:
+    # A nearby kite and rider can each have a centre, even within snap range.
+    with db_lock, closing(connect()) as conn:
         near = conn.execute(
             "SELECT id FROM candidates WHERE frame = ? AND ABS(x + w / 2 - ?) <= ? AND ABS(y + h / 2 - ?) <= ?"
+            " AND (label IS NULL OR label IN (?, ?, ?) OR (x + w / 2 = ? AND y + h / 2 = ?))"
             " ORDER BY (x + w / 2 - ?) * (x + w / 2 - ?) + (y + h / 2 - ?) * (y + h / 2 - ?) LIMIT 1",
-            (path, cx, ADD_SNAP_PX, cy, ADD_SNAP_PX, cx, cx, cy, cy)).fetchone()
-    if near is not None:
-        with db_lock, closing(connect()) as conn:
+            (path, cx, ADD_SNAP_PX, cy, ADD_SNAP_PX, NOT_KITE, UNSURE, label, cx, cy, cx, cx, cy, cy)).fetchone()
+        if near is not None:
             conn.execute("UPDATE candidates SET label = ?, labelled_at = ? WHERE id = ?",
                          (label, now_text(), near["id"]))
             conn.commit()
-        return jsonify(id=near["id"], relabelled=True)
+            return jsonify(id=near["id"], relabelled=True)
 
     # The sample before it, for the "a minute earlier" inset: the one the
     # finder compared it with, when it came from a candidate.

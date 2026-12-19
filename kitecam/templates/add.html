@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Add a kite</title>
+    <title>Add a {{ 'rider' if rider_view else 'kite' }}</title>
     <style>
         :root { --bg: #111; --panel: #1c1c1c; --text: #ddd; --muted: #888;
                 --kite: #2fbf71; --rider: #4a9eff; --wing: #9085e9; --unsure: #e0a526; --found: #aaa; }
@@ -43,19 +43,20 @@
     </style>
 </head>
 <body>
-    <h1>Add a kite the finder missed</h1>
+    {% set target = 'rider' if rider_view else 'kite' %}
+    {% set view_query = '?view=riders' if rider_view else '' %}
+    <h1>Add a {{ target }} the finder missed</h1>
     <p class="help">
-        Click a kite on the picture (or a rider or wing), check the close-up, pick what it is and
-        save. It's saved like a labelled candidate, so the next <code>mise run retrain</code> learns from
-        it. Grey boxes are what the finder already found in this picture: clicking one relabels
-        it instead. Samples are taken once a minute; step back to find the kite.
-        <a class="nav" href="/">Back to labelling</a>
+        Click the centre of the {{ target }}, check the close-up and save.
+        Grey boxes show candidates the finder already has. Clicking one can update its label.
+        Samples are taken once a minute.
+        <a class="nav" href="/{{ view_query }}">Back to labelling</a>
     </p>
     <p class="stats">
         Sample <b>{{ taken[11:] }}</b>{% if minutes_ago > 0 %} ({{ minutes_ago }} min ago){% endif %}
-        {% if back < oldest %}· <a class="nav" href="/add?back={{ back + 1 }}">← a minute earlier</a>{% endif %}
-        {% if back > 0 %}· <a class="nav" href="/add?back={{ back - 1 }}">a minute later →</a>
-        · <a class="nav" href="/add">newest</a>{% endif %}
+        {% if back < oldest %}· <a class="nav" href="/add?back={{ back + 1 }}{% if rider_view %}&amp;view=riders{% endif %}">← a minute earlier</a>{% endif %}
+        {% if back > 0 %}· <a class="nav" href="/add?back={{ back - 1 }}{% if rider_view %}&amp;view=riders{% endif %}">a minute later →</a>
+        · <a class="nav" href="/add{{ view_query }}">newest</a>{% endif %}
     </p>
     <div class="tools" id="zoom">
         <span class="stats">Zoom</span>
@@ -71,12 +72,14 @@
     <div class="panel">
         <canvas id="close" width="32" height="32" title="close-up of the clicked spot"></canvas>
         <div>
-            <div class="stats" id="where">Click the kite on the picture.</div>
+            <div class="stats" id="where">Click the {{ target }} on the picture.</div>
             <div class="labels">
-                <label><input type="radio" name="label" value="kite" checked> kite</label>
-                <label><input type="radio" name="label" value="rider"> rider</label>
+                {% if not rider_view %}<label><input type="radio" name="label" value="kite" checked> kite</label>{% endif %}
+                <label><input type="radio" name="label" value="rider"{% if rider_view %} checked{% endif %}> rider</label>
+                {% if not rider_view %}
                 <label><input type="radio" name="label" value="wing"> wing</label>
                 <label><input type="radio" name="label" value="unsure"> unsure</label>
+                {% endif %}
             </div>
         </div>
         <button class="save" id="save" disabled>Save</button>

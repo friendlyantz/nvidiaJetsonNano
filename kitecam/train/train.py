@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Train the kite crop classifier from the labelling page's crops.
+"""Train a kite or rider classifier from the labelling page's crops.
 
 Runs on the laptop, usually through the mise tasks (mise.toml at the repo
 root: mise run check / train). It reads a copy of the Jetson's labels and
@@ -29,6 +29,8 @@ The model sees the crop centred on a candidate (BGR, as the finder saves
 it: CUT px since the narrower lens, 64 before) shrunk to 64x64, minus the
 crop's median colour (finder.prep), and gives P(kite).
 Riders and wings count as not kite: the public page boxes kites only.
+With --target rider, rider labels are positives and other definite labels
+are negatives. Mined not-kite crops are omitted since they can contain riders.
 
 The copy of the data defaults to ~/kitecam-data (--data), outside the repo:
 the repo is public and the crops show the spot.
@@ -71,7 +73,7 @@ def is_strong(score, area, w, h):
     return score >= LIVE_MIN_SCORE and area >= LIVE_MIN_AREA and LIVE_MIN_LONG <= max(w, h) <= LIVE_MAX_LONG
 
 
-def load(data_dir):
+def load(data_dir, positive=KITE):
     conn = sqlite3.connect(os.path.join(data_dir, "kitecam.db"))
     rows = conn.execute(
         "SELECT taken, crop, label, score, area, w, h FROM candidates"
@@ -87,8 +89,10 @@ def load(data_dir):
         if img.shape[0] != SIZE:  # shrunk here as prep() would, so all stack together
             img = cv2.resize(img, (SIZE, SIZE), interpolation=cv2.INTER_AREA)
         images.append(img)
-        meta.append({"day": taken[:10], "taken": taken, "label": label, "kite": int(label == KITE),
+        meta.append({"day": taken[:10], "taken": taken, "label": label, "positive": int(label == positive),
                      "strong": is_strong(score, area, w, h)})
+    if not images:
+        raise ValueError("No readable labelled crops in %s" % data_dir)
     return np.stack(images), meta
 
 
@@ -145,8 +149,9 @@ def augment(x):
     return x * gain * balance + 0.04 * torch.randn_like(x)
 
 
-def train(images, kite, epochs, device, hard=None, kite_share=KITE_SHARE, hard_share=HARD_SHARE, seed=0):
-    """hard: per image, True for a hard not-kite (drawn as hard_share)."""
+def train(images, labels, epochs, device, hard=None, kite_share=KITE_SHARE, hard_share=HARD_SHARE, seed=0,
+          draws_per_epoch=None):
+    """hard: per image, True for a hard negative (drawn as hard_share)."""
     random.seed(seed)
     torch.manual_seed(seed)
     model = Net().to(device)
@@ -154,18 +159,18 @@ def train(images, kite, epochs, device, hard=None, kite_share=KITE_SHARE, hard_s
     # Kept as float16, prepped in chunks: ~80,000 crops as float32 (~3.8 GB)
     # got the run killed on a laptop short of swap. Batches go back to float32.
     x_all = torch.cat([to_tensor(images[i:i + 8192]).half() for i in range(0, len(images), 8192)]).to(device)
-    y_all = torch.tensor(kite, device=device)
-    k = np.array(kite) == 1
-    h = np.zeros(len(kite), bool) if hard is None else (np.array(hard) & ~k)
+    y_all = torch.tensor(labels, device=device)
+    k = np.array(labels) == 1
+    h = np.zeros(len(labels), bool) if hard is None else (np.array(hard) & ~k)
     if not h.any():
         hard_share = 0.0
     rest = ~k & ~h
     w = np.where(k, kite_share / max(k.sum(), 1),
                  np.where(h, hard_share / max(h.sum(), 1), (1 - kite_share - hard_share) / max(rest.sum(), 1)))
-    print("draws: kites %.0f%% (%d crops), hard not-kites %.0f%% (%d), other not-kites %.0f%% (%d)"
+    print("draws: positives %.0f%% (%d crops), hard negatives %.0f%% (%d), other negatives %.0f%% (%d)"
           % (100 * kite_share, k.sum(), 100 * hard_share, h.sum(), 100 * (1 - kite_share - hard_share), rest.sum()),
           flush=True)
-    sampler = torch.utils.data.WeightedRandomSampler(w, num_samples=len(kite), replacement=True)
+    sampler = torch.utils.data.WeightedRandomSampler(w, num_samples=draws_per_epoch or len(labels), replacement=True)
     batches = 128
     for epoch in range(epochs):
         model.train()
@@ -193,8 +198,8 @@ def predict(model, images, device):
 
 
 def report(p, meta):
-    """Kites kept and false boxes at a few thresholds, for everything and
-    for what the live rule would box (strong)."""
+    """Positive predictions by label at several thresholds, for all crops
+    and for the subset the live rule would box (strong)."""
     groups = {}
     for m, prob in zip(meta, p):
         name = {KITE: "kite", RIDER: "rider", WING: "wing"}.get(m["label"], "not kite")
@@ -240,7 +245,7 @@ def export(model, path):
 
 
 def check_export(path, model, images, device):
-    """The ONNX file through cv2.dnn must give the same P(kite) as PyTorch."""
+    """The positive score through cv2.dnn must match PyTorch."""
     net = cv2.dnn.readNetFromONNX(path)
     net.setInput(prep(images))
     diff = np.abs(net.forward()[:, 1] - predict(model, images, device)).max()
@@ -249,7 +254,7 @@ def check_export(path, model, images, device):
 
 
 def onnx_p(path, images):
-    """P(kite) from a model file, as the Jetson runs it (cv2.dnn)."""
+    """Positive scores from a model file, as the Jetson runs it (cv2.dnn)."""
     net = cv2.dnn.readNetFromONNX(path)
     out = []
     for b in range(0, len(images), 256):
@@ -261,6 +266,7 @@ def onnx_p(path, images):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--data", default=os.path.expanduser("~/kitecam-data"))
+    ap.add_argument("--target", choices=("kite", "rider"), default="kite")
     ap.add_argument("--test-day", help="hold out this day (YYYY-MM-DD) and report on it")
     ap.add_argument("--hold", nargs=2, action="append", default=[], metavar=("FROM", "TO"),
                     help="leave labels taken in this stretch out of training and report on them"
@@ -268,7 +274,7 @@ def main():
     ap.add_argument("--compare", action="append", default=[], metavar="MODEL.onnx",
                     help="also score this model (e.g. the live one) on the held-out labels")
     ap.add_argument("--out", help="write the model here (default without --test-day or --hold:"
-                    " <data>/models/kite.onnx)")
+                    " <data>/models/<target>.onnx)")
     ap.add_argument("--epochs", type=int, default=40)
     ap.add_argument("--kite-share", type=float, default=KITE_SHARE)
     ap.add_argument("--hard-share", type=float, default=HARD_SHARE)
@@ -279,11 +285,13 @@ def main():
     args = ap.parse_args()
 
     device = "mps" if torch.backends.mps.is_available() else "cpu"
-    images, meta = load(args.data)
+    if args.target == "rider" and (args.not_kite or args.hard):
+        ap.error("mined not-kite crops are only supported for --target kite")
+    images, meta = load(args.data, KITE if args.target == "kite" else RIDER)
     days = sorted({m["day"] for m in meta})
     for d in days:
         ms = [m for m in meta if m["day"] == d]
-        print("%s: %d crops, %d kites" % (d, len(ms), sum(m["kite"] for m in ms)))
+        print("%s: %d crops, %d labelled %s" % (d, len(ms), sum(m["positive"] for m in ms), args.target))
     # "2026-12-15T10:30" works as well as "2026-12-15 10:30" (mise passes no quotes).
     holds = [tuple(x.replace("T", " ") for x in h) for h in args.hold]
 
@@ -291,25 +299,33 @@ def main():
         return m["day"] == args.test_day or any(a <= m["taken"] < b for a, b in holds)
     test = [i for i, m in enumerate(meta) if held(m)]
     fit = [i for i, m in enumerate(meta) if not held(m)]
-    easy_dirs = subfolders(os.path.join(args.data, "mined", "easy")) + args.not_kite
-    hard_dirs = subfolders(os.path.join(args.data, "mined", "hard")) + args.hard
-    easy, hard = mined(easy_dirs), mined(hard_dirs)
-    print("mined not-kites: %d from %d easy folders, %d from %d hard folders"
-          % (len(easy), len(easy_dirs), len(hard), len(hard_dirs)), flush=True)
+    easy, hard = [], []
+    if args.target == "kite":
+        easy_dirs = subfolders(os.path.join(args.data, "mined", "easy")) + args.not_kite
+        hard_dirs = subfolders(os.path.join(args.data, "mined", "hard")) + args.hard
+        easy, hard = mined(easy_dirs), mined(hard_dirs)
+        print("mined not-kites: %d from %d easy folders, %d from %d hard folders"
+              % (len(easy), len(easy_dirs), len(hard), len(hard_dirs)), flush=True)
+    labels = [meta[i]["positive"] for i in fit] + [0] * (len(easy) + len(hard))
+    if set(labels) != {0, 1}:
+        ap.error("training after holdouts needs both positive and negative crops")
     parts = [images[fit]] + ([np.stack(easy)] if easy else []) + ([np.stack(hard)] if hard else [])
-    fit_images = np.concatenate(parts)
-    kite = [meta[i]["kite"] for i in fit] + [0] * (len(easy) + len(hard))
+    fit_images = np.concatenate(parts) if len(parts) > 1 else parts[0]
     is_hard = [False] * (len(fit) + len(easy)) + [True] * len(hard)
     del parts, easy, hard
-    model = train(fit_images, kite, args.epochs, device, is_hard, args.kite_share, args.hard_share)
+    # The rider labels are sparse. Draw new negatives each epoch without
+    # repeating each rider dozens of times per epoch.
+    rider_draws = min(len(labels), 8 * sum(labels)) if args.target == "rider" else None
+    model = train(fit_images, labels, args.epochs, device, is_hard, args.kite_share, args.hard_share,
+                  draws_per_epoch=rider_draws)
     if test:
         held_images, held_meta = images[test], [meta[i] for i in test]
-        print("\nHeld out (%s): share of each group called kite, this model" % (args.test_day or holds))
+        print("\nHeld out (%s): share of each group called %s, this model" % (args.test_day or holds, args.target))
         report(predict(model, held_images, device), held_meta)
         for path in args.compare:
             print("\n... and %s on the same labels" % os.path.basename(path))
             report(onnx_p(path, held_images), held_meta)
-    out = args.out or (None if args.test_day or holds else os.path.join(args.data, "models", "kite.onnx"))
+    out = args.out or (None if args.test_day or holds else os.path.join(args.data, "models", args.target + ".onnx"))
     if out:
         os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
         export(model, out)

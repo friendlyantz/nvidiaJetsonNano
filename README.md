@@ -71,6 +71,7 @@ Made-up `?t=` values redirect to the current slot. Upload stays ~0.3 Mbit/s what
 | `:5000/preview` | the view with every candidate boxed and scored, search area, zones |
 | `:5000/stream`, `:5000/tracks.json` | full-rate MJPEG; latest 50 tracks |
 | `:5001/` | labelling: tap kite / rider / wing / unsure, Save marks the rest not kite. Shows only crops the model is unsure of (P 0.02–0.98) plus 1 in 20 of the rest as a check; **show all** lists everything. **sure kites** (`?sure=1`) lists the 98%+ crops pre-marked kite: tap a sail once to make it not kite, Save keeps the rest. **where** re-centres an off-centre kite. Review mode lists "not kite" by score |
+| `:5001/?view=riders` | **Riders** orders unlabelled and earlier “not kite” crops by rider score. Tap the rider-centred tiles, then **Save riders**. Use **where** or **Add a rider** to save a crop centred on a missed person. Without rider scores, the queue starts with recent unlabelled crops. |
 | `:5001/add` | click in a kite the finder missed |
 | `:5001/tracks` | day map of tracks, kites per zone, wind |
 
@@ -96,7 +97,8 @@ camera frame (levelled)
 - **Clips** (`data/clips/`): ≥ 4 hits over ≥ 3 s, P ≥ 0.9 (`CLIP_MIN_P`; 0.7 until sails got through on 15 Dec 2026), moved, inside the public view; one per kite per 3 min. Kept 7 days, at most 1,000.
 - **Tracks** (`data/tracks.db`): every track seen twice with its path and P; tracks under P 0.2 aren't logged.
 - **Learning mode** (`"learning": true` in config.json, for days after a camera change): detection and labelling go on, nothing goes public.
-- **Samples** (`samples/`): a band of the water once a minute (+ a full frame hourly). The labeller runs the rules on each, adds up to 10 likely kites from the live finder and 4 search-net spots, and saves crops to `data/candidates/`, labels in `data/kitecam.db` (0 not kite, 1 kite, 2 unsure, 3 rider, 4 wing; label finely, merge later).
+- **Samples** (`samples/`): a band of the water once a minute (+ a full frame hourly). The labeller runs the rules on each, adds up to 10 likely kites from the live finder and 4 search-net spots, and saves crops to `data/candidates/`, labels in `data/kitecam.db` (0 not kite, 1 kite, 2 unsure, 3 rider, 4 wing). The label describes the object at the centre. If both a kite and rider are visible, save a crop centred on each.
+- **Rider CNN** (`/srv/kitecam/models/rider.onnx`, optional): uses the same crop format and ranks the LAN rider queue by its own score. Rider training uses rider labels as positives and other definite labels as negatives. Old “not kite” labels can include missed riders, which is why they also appear in the rider queue. After installing the labeler changes, copy the rider ONNX file into place with a temporary filename and rename it to `rider.onnx`. The labeler loads it on a scan and scores unlabelled crops first.
 - **All-day video** (`video/`): every daylight frame of the band, hardware H.265 at QP 15, one file an hour plus a `.txt` of frame times. Oldest days go to stay under 80 GB with 30 GB free. `"video": false` in config.json stops it (no restart). For replaying days through the detector.
 - **Alerts**: one ntfy "Kiters on the water" per session (2 kite tracks within 15 min, P ≥ 0.9, `notify.MIN_P`), "Getting busy" on +2 kites, max one per 15 min. Bora gets the kite count once a minute. `camwatch.py` sends a private alert if no sample is saved for 10 min in daylight.
 - **Wind** (`data/wind.db`): station observations every 10 min, and an hourly Open-Meteo forecast for a point on the water, both polled by the labeller; drawn behind the Kites out bars (`wind_bins()`, `forecast_bins()` in `app.py`). The forecast is scaled to match the station's last 3 hours, since the model reads lighter than the shore.
@@ -121,6 +123,7 @@ Trained on the laptop (Apple M1). One training at a time and at most two replays
 | `mise run video DAY [HH]` | copies a day or an hour of video (~2.3 GB an hour) |
 | `mise run mine VIDEO --out DIR [--from --to]` | mines a kite-free stretch as not-kite crops, with a review sheet |
 | `mise run train [--hold FROM TO --compare MODEL --out PATH]` | trains on every label plus `mined/`; with `--hold`, leaves a stretch out and scores it |
+| `mise run train --target rider [--test-day YYYY-MM-DD]` | trains the rider CNN on hand-labelled crops; writes `~/kitecam-data/models/rider.onnx` for a full run |
 | `mise run replay VIDEO --model A --model B --clips [--sheets DIR]` | replays video through the live detector, listing each model's public clips |
 | `mise run deploy [MODEL]` / `rollback` | makes a model live (keeps `kite.prev.onnx`) / goes back |
 | `mise run retrain` | sync + train; never deploys |
