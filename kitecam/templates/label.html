@@ -84,7 +84,7 @@
         {% if review %}<b aria-current="page">Review labels</b>{% else %}<a class="nav" href="/?review=kites">Review labels</a>{% endif %}
     </nav>
     <p class="stats">
-        Kites <b>{{ kites }}</b> · riders <b>{{ riders }}</b> · wings <b>{{ wings }}</b> · not kites <b>{{ not_kites }}</b> · unsure <b>{{ unsure }}</b>
+        Kites <b>{{ kites }}</b> · riders <b>{{ riders }}</b> · wings <b>{{ wings }}</b> · noise <b>{{ not_kites }}</b> · unsure <b>{{ unsure }}</b>
         {% if not rider_view and not review %}
         · to label <b>{{ unlabelled if show_all else queued }}</b>
         {% if not review %}· model sure, not shown <b>{{ 0 if show_all else hidden }}</b>
@@ -113,8 +113,8 @@
         {% endfor %}
     </nav>
     <p class="help">
-        {% if review_key == 'missed-riders' %}Crops marked not rider or not kite, highest rider score first.
-        {% elif review_state == 'not' %}Crops marked not kite, highest kite score first.
+        {% if review_key == 'missed-riders' %}Crops marked Not rider or Noise, highest rider score first.
+        {% elif review_state == 'not' %}Crops marked Noise, highest kite score first.
         {% else %}Crops labelled {{ review[1] }}, lowest {{ review[1] }} score first.{% endif %}
         Tiles awaiting a score come last. Tap a tile to cycle through labels.
         {% if review_key == 'missed-riders' %}On a Not rider tile, choose Return to queue to clear that decision.{% endif %}
@@ -123,7 +123,7 @@
     {% elif sure %}
     <p class="help">
         The model is {{ '%d' % (sure_kite * 100) }}%+ sure these are kites, newest first. They start
-        as kites (green): tap any that isn't one to make it not kite (red). Tap again for rider, wing,
+        as kites (green). Tap to switch to Noise (red), then tap again for rider, wing,
         or unsure. Save keeps the rest as kites. A sail it's sure about is its costliest mistake, so
         these are worth a glance on boat days.
         <a class="nav" href="/">Back to labelling</a>
@@ -131,7 +131,7 @@
     {% else %}
     <p class="help">
         Scores closest to 50% come first. Cards at 50% or above start as Kite (green).
-        Lower scores and unscored cards start as Not kite (red). Tap to change the label.
+        Lower scores and unscored cards start as Noise (red). Use Noise for background, wakes or other objects outside the kite, rider and wing labels. Tap to change the label.
         Save page records the labels shown.
         The small inset is the same spot a minute earlier. "where" shows the spot wider: if a
         kite sits off-centre in its crop, tap the kite there to save a crop centred on it, and this
@@ -152,7 +152,7 @@
         {% elif rider_view and c['rider_score'] is not none and c['rider_score'] < 0.5 %}{% set state = 'not-rider' %}
         {% elif not rider_view and not sure %}{% set state = 'kite' if c['kite_p'] is not none and c['kite_p'] >= 0.5 else 'not' %}
         {% endif %}
-        {% set state_name = 'not kite' if state == 'not' else ('not rider' if state == 'not-rider' else state) %}
+        {% set state_name = 'Noise' if state == 'not' else ('not rider' if state == 'not-rider' else state) %}
         <div class="tile{% if state %} {{ state }}{% endif %}" data-id="{{ c['id'] }}"
              tabindex="0" aria-label="Candidate {{ c['id'] }}{% if state %}, {{ state_name }}{% endif %}"
              data-cx="{{ c['cx'] }}" data-cy="{{ c['cy'] }}"
@@ -223,9 +223,9 @@
 
     {% if days and not rider_view and not review and not sure %}
     <div class="days">
-        <p class="help">Sure nobody was kiting on a day? Mark all of that day's remaining candidates as not kites:</p>
+        <p class="help">On days with no kites, riders or wings, mark the remaining crops as Noise.</p>
         {% for d in days %}
-        <button class="day" data-day="{{ d['day'] }}">{{ d['day'] }}: {{ d['n'] }} → not kites</button>
+        <button class="day" data-day="{{ d['day'] }}">{{ d['day'] }}: {{ d['n'] }} → Noise</button>
         {% endfor %}
     </div>
     {% endif %}
@@ -233,7 +233,7 @@
     <script>
         var RIDER_VIEW = {{ rider_view | tojson }};
         var REVIEW = {{ 'true' if review else 'false' }};
-        // Sure kites start as kites, and the first tap makes one not kite.
+        // Sure kites start as kites, and the first tap marks one Noise.
         var SURE = {{ 'true' if sure else 'false' }};
         var STATES = ['not', 'kite', 'rider', 'wing', 'unsure'];
         if (RIDER_VIEW) STATES = ['not-rider', 'rider', 'unsure'];
@@ -253,13 +253,13 @@
             var r = document.querySelectorAll('.tile.rider').length;
             var g = document.querySelectorAll('.tile.wing').length;
             if (s) s.textContent = RIDER_VIEW ? r + ' rider, ' + u + ' unsure, ' + (tiles.length - r - u) + ' not rider'
-                                          : k + ' kite, ' + r + ' rider, ' + g + ' wing, ' + u + ' unsure, ' + (tiles.length - k - r - g - u) + ' not kite';
+                                          : k + ' kite, ' + r + ' rider, ' + g + ' wing, ' + u + ' unsure, ' + (tiles.length - k - r - g - u) + ' noise';
         }
         function setState(t, next) {
             t.classList.remove('not', 'not-rider', 'clear', 'kite', 'rider', 'wing', 'unsure');
             if (next) t.classList.add(next);
             t.dataset.state = next;
-            var names = { not: 'not kite', 'not-rider': 'not rider', clear: 'return to queue' };
+            var names = { not: 'Noise', 'not-rider': 'not rider', clear: 'return to queue' };
             var name = names[next] || next;
             t.querySelector('.tag').textContent = name;
             t.setAttribute('aria-label', 'Candidate ' + t.dataset.id + (name ? ', ' + name : ''));
@@ -309,7 +309,7 @@
         });
         document.querySelectorAll('button.day').forEach(function (b) {
             b.addEventListener('click', function () {
-                if (!confirm('Mark all unlabelled candidates from ' + b.dataset.day + ' as not kites?')) return;
+                if (!confirm('Mark all unlabelled candidates from ' + b.dataset.day + ' as Noise?')) return;
                 post('/no-kites', { day: b.dataset.day }).then(function () { location.reload(); })
                     .catch(function (e) { alert('Not saved: ' + e.message); });
             });
@@ -401,7 +401,7 @@
                 var t = tile, where = at;
                 saveBtn.disabled = true;
                 post('/add', { of: +t.dataset.id, x: where.x, y: where.y, label: label }).then(function (res) {
-                    // Keep the page in step, or Save page would mark it not kite again.
+                    // Keep the card in step with the label already saved.
                     var same = document.querySelector('.tile[data-id="' + res.id + '"]');
                     if (same) setState(same, label);
                     var msg;

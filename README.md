@@ -70,10 +70,13 @@ Made-up `?t=` values redirect to the current slot. Upload stays ~0.3 Mbit/s what
 |---|---|
 | `:5000/preview` | the view with every candidate boxed and scored, search area, zones |
 | `:5000/stream`, `:5000/tracks.json` | full-rate MJPEG; latest 50 tracks |
-| `:5001/` | **Kites** shows scores closest to 50% first. Cards at 50% or above start as Kite; lower and unscored cards start as Not kite. Tap to correct a label, then choose Save page. The queue shows scores from 2% to under 98% plus 1 in 20 of the rest; **show all** lists every unlabelled crop. **Sure kites** lists the 98%+ crops. |
+| `:5001/` | **Kites** shows scores closest to 50% first. Cards at 50% or above start as Kite. Lower and unscored cards start as Noise. Tap to correct a label, then choose Save page. The queue shows scores from 2% to under 98% plus 1 in 20 of the rest. **Show all** lists every unlabelled crop. **Sure kites** lists the 98%+ crops. |
 | `:5001/?view=riders` | **Riders** shows pending crops with rider scores closest to 50% first. Tap to mark a rider or unsure. **Save page** marks the remaining crops as **Not rider**, leaving them available on Kites. Use **where** or **Add a rider** to save a crop centred on a missed person. |
+| `:5001/?review=kites` | **Review labels** shows the lowest-scoring confirmed kites and riders first. **Possible missed kites** and **Possible missed riders** show the highest-scoring crops with earlier negative labels. Tap to correct a label, then choose **Save changes**. |
 | `:5001/add` | click in a kite the finder missed |
 | `:5001/tracks` | day map of tracks, kites per zone, wind |
+
+Each label describes the object at the crop’s centre. **Noise** is the background label formerly called **Not kite**. Use it for wakes, boats, and other objects outside the kite, rider and wing labels. Noise removes the crop from both queues. **Not rider** records a decision for Riders and leaves the crop available on Kites. **Unsure** keeps the crop out of both training sets.
 
 ## How detection works
 
@@ -97,8 +100,8 @@ camera frame (levelled)
 - **Clips** (`data/clips/`): ≥ 4 hits over ≥ 3 s, P ≥ 0.9 (`CLIP_MIN_P`; 0.7 until sails got through on 15 Dec 2026), moved, inside the public view; one per kite per 3 min. Kept 7 days, at most 1,000.
 - **Tracks** (`data/tracks.db`): every track seen twice with its path and P; tracks under P 0.2 aren't logged.
 - **Learning mode** (`"learning": true` in config.json, for days after a camera change): detection and labelling go on, nothing goes public.
-- **Samples** (`samples/`): a band of the water once a minute (+ a full frame hourly). The labeller runs the rules on each, adds up to 10 likely kites from the live finder and 4 search-net spots, and saves crops to `data/candidates/`, labels in `data/kitecam.db` (0 not kite, 1 kite, 2 unsure, 3 rider, 4 wing). The label describes the object at the centre. If both a kite and rider are visible, save a crop centred on each.
-- **Rider CNN** (`/srv/kitecam/models/rider.onnx`, optional): uses the same crop format and ranks the LAN rider queue by its own score. Rider training uses rider labels as positives and other definite labels, including Not rider, as negatives. **Review labels → Possible missed riders** ranks crops marked Not rider or Not kite. After installing the labeler changes, copy the rider ONNX file into place with a temporary filename and rename it to `rider.onnx`. The labeler loads it on a scan and scores unlabelled crops first.
+- **Samples** (`samples/`): a band of the water once a minute (+ a full frame hourly). The labeller runs the rules on each, adds up to 10 likely kites from the live finder and 4 search-net spots, and saves crops to `data/candidates/`, labels in `data/kitecam.db` (0 noise, 1 kite, 2 unsure, 3 rider, 4 wing). The label describes the object at the centre. If both a kite and rider are visible, save a crop centred on each.
+- **Rider CNN** (`/srv/kitecam/models/rider.onnx`, optional): uses the same crop format and ranks the LAN rider queue by its own score. Rider training uses rider labels as positives and other definite labels, including Not rider, as negatives. **Review labels → Possible missed riders** ranks crops marked Not rider or Noise. After installing the labeler changes, copy the rider ONNX file into place with a temporary filename and rename it to `rider.onnx`. The labeler loads it on a scan and scores unlabelled crops first.
 - **All-day video** (`video/`): every daylight frame of the band, hardware H.265 at QP 15, one file an hour plus a `.txt` of frame times. Oldest days go to stay under 80 GB with 30 GB free. `"video": false` in config.json stops it (no restart). For replaying days through the detector.
 - **Alerts**: one ntfy "Kiters on the water" per session (2 kite tracks within 15 min, P ≥ 0.9, `notify.MIN_P`), "Getting busy" on +2 kites, max one per 15 min. Bora gets the kite count once a minute. `camwatch.py` sends a private alert if no sample is saved for 10 min in daylight.
 - **Wind** (`data/wind.db`): station observations every 10 min, and an hourly Open-Meteo forecast for a point on the water, both polled by the labeller; drawn behind the Kites out bars (`wind_bins()`, `forecast_bins()` in `app.py`). The forecast is scaled to match the station's last 3 hours, since the model reads lighter than the shore.
@@ -136,7 +139,7 @@ The Jetson's address goes in an untracked `mise.local.toml` (`KITECAM_HOST`).
 
 Retrain after a day with a new kind of mistake (boats boxed, kites missed) or a few hundred new labels. Only the last step touches the live system.
 
-1. **Label** on `:5001/`: tap the kites, Save. On boat days also open **sure kites** and tap any sails.
+1. Open **Kites** on port 5001, correct the preselected labels, then choose **Save page**. On boat days, use **Sure kites** to check for sails the model scored at 98% or higher.
 2. **Copy** the labels and the live model: `mise run sync`, `mise run live`.
 3. **Mine the mistakes**, if the live model boxed boats or other things. This needs a stretch when nobody was kiting, confirmed by someone who watched (mining can only say "not kite", so never guess). Copy it (`mise run video 2026-12-15 10`), then mine the first half and keep the second half for testing:
 
