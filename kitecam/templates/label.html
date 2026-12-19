@@ -17,6 +17,8 @@
         .tile { position: relative; background: var(--panel); border: 3px solid transparent;
                 border-radius: 8px; padding: 4px; cursor: pointer; user-select: none; }
         .tile img.now { display: block; width: 100%; aspect-ratio: 1; image-rendering: pixelated; }
+        .tile .age { position: absolute; right: 7px; bottom: 31px; color: white;
+                     background: #000c; padding: 1px 3px; font-size: 11px; line-height: 1.1; }
         .tile img.prev { position: absolute; right: 6px; bottom: 30px; width: 30%;
                          image-rendering: pixelated; border: 1px solid #000; opacity: 0.9; }
         .tile .meta { display: flex; justify-content: space-between; font-size: 0.8em;
@@ -133,7 +135,7 @@
         Scores closest to 50% come first. Cards at 50% or above start as Kite (green).
         Lower scores and unscored cards start as Noise (red). Use Noise for background, wakes or other objects outside the kite, rider and wing labels. Tap to change the label.
         Save page records the labels shown.
-        The small inset is the same spot a minute earlier. "where" shows the spot wider: if a
+        Label the centre of the large image. The inset shows the same spot earlier. "where" shows the spot wider: if a
         kite sits off-centre in its crop, tap the kite there to save a crop centred on it, and this
         tile turns unsure so the off-centre one stays out of training.
         Crops it's sure about (under {{ '%d' % (sure_not * 100) }}% or {{ '%d' % (sure_kite * 100) }}% and up) are left
@@ -172,7 +174,10 @@
             <span class="p" title="the model's P(kite)">{{ '%.2f' | format(p * 100) if 0.495 <= p < 0.505 else (p * 100) | round | int }}%</span>
             {% endif %}
             <img class="now" src="{% if c['loop'] %}/loop/{{ c['id'] }}.gif{% else %}/crop/{{ c['id'] }}.png{% endif %}" alt="candidate {{ c['id'] }}"{% if c['loop'] %} title="the next few seconds, double speed"{% endif %}>
-            <img class="prev" src="/crop/{{ c['id'] }}.png?prev=1" alt="a minute earlier">
+            {% if c['inset'] %}
+            <img class="prev" src="/crop/{{ c['id'] }}.png?prev=1" alt="Same spot earlier">
+            <span class="age">{{ c['inset'] }}</span>
+            {% endif %}
             <div class="meta">
                 <span>{{ c['taken'][5:16] }}{% if c['busy'] %} · busy{% endif %}{% if not review and c['changed'] %} · <span title="from the live finder: a public box unless the model learns otherwise">live</span>{% endif %}{% if c['search'] %} · <span title="found by the search model on the GPU">search</span>{% endif %}</span>
                 <a class="where" href="/context/{{ c['id'] }}.jpg" target="_blank" rel="noopener">where</a>

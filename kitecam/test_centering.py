@@ -56,3 +56,34 @@ class CentringTest(unittest.TestCase):
                 row = labeler.candidate(cid)
                 np.testing.assert_array_equal(cv2.imread(row["crop"]), image[75:225, 75+i:225+i])
             self.assertIsNone(labeler.candidate(1)["label"])
+
+    def test_departure_filter_preserves_strong_and_incoming_candidates(self):
+        frame = np.full((300, 650, 3), 150, np.uint8)
+        before = frame.copy()
+        for x in (100, 300):
+            before[130:170, x-9:x+9] = 30
+        frame[130:170, 491:509] = 30
+        spots = [dict(x=x-2, y=148, w=4, h=4) for x in (100, 300, 500)]
+        scanner = labeler.Scanner()
+        with patch.object(scanner, "load_model"), patch.object(scanner, "model") as model, \
+                patch.object(labeler.finder, "find_changed", return_value=spots), \
+                patch.object(labeler, "CHANGED_PER_SAMPLE", 2):
+            model.p_kite.return_value = [.66, .99, .55]
+            kept = scanner.changed_kites(frame, before, [])
+        self.assertEqual([c["x"] for c in kept], [298, 498])
+
+    def test_inset_age_and_targeted_review(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(labeler, "DB_PATH", tmp + "/test.db"):
+            with closing(labeler.connect()) as db:
+                db.executescript(labeler.SCHEMA)
+                for prev in ("163335", "163436"):
+                    db.execute("INSERT INTO candidates(frame,prev_frame,taken,x,y,w,h,area,score,busy,crop,prev_crop,label)"
+                               " VALUES ('a',?,'2026-12-19 16:34:36',148,148,4,4,16,1,0,'a','b',1)",
+                               ("2026-12-19/" + prev + ".jpg",))
+                db.commit()
+            client = labeler.app.test_client()
+            page = client.get("/?review=kites&ids=1").get_data(as_text=True)
+            self.assertIn("−1 min", page)
+            self.assertNotIn('data-id="2"', page)
+            self.assertNotIn('class="prev"', client.get("/?review=kites&ids=2").get_data(as_text=True))
+            self.assertEqual(client.get("/?review=kites&ids=bad").status_code, 400)

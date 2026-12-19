@@ -36,6 +36,7 @@ from flask import Flask, Response, abort, jsonify, render_template, request, sen
 
 import bora
 import camwatch
+import disappearance
 import finder
 import notify
 import sun
@@ -401,11 +402,20 @@ class Scanner:
         if not cands:
             return []
         crops = [finder.crop(frame, c["x"] + c["w"] // 2, c["y"] + c["h"] // 2) for c in cands]
-        kept = sorted(((p, c) for p, c in zip(self.model.p_kite(crops), cands) if p >= CHANGED_MIN_P),
-                      key=lambda pc: -pc[0])[:CHANGED_PER_SAMPLE]
-        for p, c in kept:
+        ranked = sorted(zip(self.model.p_kite(crops), cands, crops), key=lambda item: -item[0])
+        kept = []
+        for p, c, crop in ranked:
+            if p < CHANGED_MIN_P or len(kept) >= CHANGED_PER_SAMPLE:
+                break
+            # A departure can reveal texture (boats, masts) which passes
+            # the finder's current-frame standout check. Only filter this
+            # source and let the next ranked candidate fill its slot.
+            cx, cy = c["x"] + c["w"] // 2, c["y"] + c["h"] // 2
+            if p < 0.9 and disappearance.disappeared(crop, finder.crop(before, cx, cy)):
+                continue
             c.update(busy=False, changed=True, kite_p=round(p, 4))
-        return [c for p, c in kept]
+            kept.append(c)
+        return kept
 
     def search_kites(self, path, frame, found):
         """The search model's spots for this sample that the rules didn't
@@ -616,7 +626,7 @@ def index():
     with closing(connect()) as conn:
         if rider_view:
             todo = conn.execute(
-                "SELECT id, taken, busy, x, y, w, h, crop,"
+                "SELECT id, taken, prev_frame, busy, x, y, w, h, crop,"
                 " CASE WHEN rider_model = ? THEN rider_p END AS rider_score"
                 " FROM candidates WHERE label IS NULL AND not_rider_at IS NULL"
                 " ORDER BY rider_score IS NULL, ABS(rider_score - 0.5), taken DESC, id DESC"
@@ -627,24 +637,32 @@ def index():
             mtime = rider_version if target == "rider" else model_mtime(finder.MODEL_PATH)
             order = "DESC" if label == NOT_KITE else "ASC"
             eligible = "label = ?"
+            params = [mtime, label]
+            # A read-only audit can link to one page of specific labels.
+            if review_key in ("kites", "riders") and "ids" in request.args:
+                ids = request.args["ids"].split(",")
+                if len(ids) > PAGE_SIZE or not all(re.fullmatch(r"[0-9]{1,12}", i) for i in ids):
+                    abort(400)
+                eligible += " AND id IN (" + ",".join("?" for _ in ids) + ")"
+                params.extend(map(int, ids))
             if review_key == "missed-riders":
                 eligible += " OR (label IS NULL AND not_rider_at IS NOT NULL)"
             todo = conn.execute(
-                "SELECT id, taken, busy, x, y, w, h, crop, label,"
+                "SELECT id, taken, prev_frame, busy, x, y, w, h, crop, label,"
                 " CASE WHEN %s = ? THEN %s END AS review_score" % (version, probability) +
                 " FROM candidates WHERE " + eligible + " ORDER BY review_score IS NULL,"
                 " review_score %s, taken DESC, id DESC LIMIT ? OFFSET ?" % order,
-                (mtime, label, PAGE_SIZE + 1, page * PAGE_SIZE)).fetchall()
+                params + [PAGE_SIZE + 1, page * PAGE_SIZE]).fetchall()
         elif sure:
             todo = conn.execute(
-                "SELECT id, taken, score, busy, kite_p, changed, x, y, w, h, crop FROM candidates"
+                "SELECT id, taken, prev_frame, score, busy, kite_p, changed, x, y, w, h, crop FROM candidates"
                 " WHERE label IS NULL AND kite_p >= ? ORDER BY taken DESC, kite_p LIMIT ?",
                 (SURE_KITE_P, PAGE_SIZE)).fetchall()
         else:
             # Start with the least certain scores. Unscored crops come
             # after them, with quiet spots first and the newest first.
             todo = conn.execute(
-                "SELECT id, taken, score, busy, kite_p, changed, x, y, w, h, crop FROM candidates WHERE "
+                "SELECT id, taken, prev_frame, score, busy, kite_p, changed, x, y, w, h, crop FROM candidates WHERE "
                 + ("label IS NULL" if show_all else QUEUED) +
                 " ORDER BY kite_p IS NULL, ABS(kite_p - 0.5), busy, taken DESC, score DESC, id DESC LIMIT ?",
                 (PAGE_SIZE,)).fetchall()
@@ -661,6 +679,10 @@ def index():
     todo = todo[:PAGE_SIZE]
     todo = [dict(c, cx=c["x"] + c["w"] // 2, cy=c["y"] + c["h"] // 2) for c in todo]
     for c in todo:
+        previous = taken_at(c["prev_frame"])
+        current = datetime.datetime.strptime(c["taken"], "%Y-%m-%d %H:%M:%S")
+        age = int((current - previous).total_seconds()) if previous else 0
+        c["inset"] = "−1 min" if 55 <= age <= 65 else "−%d s" % age if age > 0 else None
         crop_file = c.get("crop") or ""
         c["loop"] = bool(crop_file) and os.path.exists(loop_path(crop_file))
         c["search"] = crop_file.endswith("_search.png")
