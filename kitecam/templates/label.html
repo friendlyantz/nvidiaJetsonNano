@@ -145,6 +145,9 @@
     {% endif %}
 
     {% if todo %}
+    {% if todo | selectattr('loop') | list %}
+    <label><input type="checkbox" id="still"> Show saved crops without movement</label>
+    {% endif %}
     <div class="grid">
         {% for c in todo %}
         {% set state = '' %}
@@ -239,6 +242,21 @@
         if (RIDER_VIEW) STATES = ['not-rider', 'rider', 'unsure'];
         var KITE_FIRST = ['kite', 'not', 'rider', 'wing', 'unsure'];
         var tiles = Array.prototype.slice.call(document.querySelectorAll('.tile'));
+        var still = document.getElementById('still');
+        if (still) {
+            function showCrops() {
+                tiles.forEach(function (t) {
+                    var img = t.querySelector('img.now');
+                    if (!img.dataset.loop && img.getAttribute('src').indexOf('/loop/') === 0)
+                        img.dataset.loop = img.getAttribute('src');
+                    if (!img.dataset.loop) return;
+                    img.src = still.checked ? '/crop/' + t.dataset.id + '.png' : img.dataset.loop;
+                    img.title = still.checked ? 'Saved training crop' : 'The next few seconds, double speed';
+                });
+            }
+            still.addEventListener('change', showCrops);
+            if (still.checked) showCrops();
+        }
         var save = document.getElementById('save');
         function summary() {
             var s = document.getElementById('summary');
@@ -412,7 +430,7 @@
                                              : 'Saved a centred crop as ' + label + '.';
                         var s = t.dataset.state || '';
                         if ((label === 'kite' && (s === '' || s === 'not' || s === 'kite')) ||
-                            (REVIEW && label === 'rider' && s === 'rider')) {
+                            ((label === 'rider' || label === 'wing') && s === label)) {
                             setState(t, 'unsure');
                             msg += ' This tile is now unsure' + (REVIEW ? ' (Save changes to keep it).' : ' (Save page to keep it).');
                         }

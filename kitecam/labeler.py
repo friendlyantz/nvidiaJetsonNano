@@ -1083,13 +1083,15 @@ def add_kite():
     if frame is None or taken is None or not (0 <= cx < frame.shape[1] and 0 <= cy < frame.shape[0]):
         abort(400)
 
-    # A nearby kite and rider can each have a centre, even within snap range.
+    # "Save centred" promises the previewed cut, even for a one-pixel
+    # correction. Keep proximity snapping for the standalone Add page.
+    snap = 0 if data.get("of") is not None else ADD_SNAP_PX
     with db_lock, closing(connect()) as conn:
         near = conn.execute(
             "SELECT id FROM candidates WHERE frame = ? AND ABS(x + w / 2 - ?) <= ? AND ABS(y + h / 2 - ?) <= ?"
             " AND (label IS NULL OR label IN (?, ?, ?) OR (x + w / 2 = ? AND y + h / 2 = ?))"
             " ORDER BY (x + w / 2 - ?) * (x + w / 2 - ?) + (y + h / 2 - ?) * (y + h / 2 - ?) LIMIT 1",
-            (path, cx, ADD_SNAP_PX, cy, ADD_SNAP_PX, NOT_KITE, UNSURE, label, cx, cy, cx, cx, cy, cy)).fetchone()
+            (path, cx, snap, cy, snap, NOT_KITE, UNSURE, label, cx, cy, cx, cx, cy, cy)).fetchone()
         if near is not None:
             conn.execute("UPDATE candidates SET label = ?, labelled_at = ? WHERE id = ?",
                          (label, now_text(), near["id"]))

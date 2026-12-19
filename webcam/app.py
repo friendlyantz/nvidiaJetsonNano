@@ -178,7 +178,7 @@ CONFIG_PATH = os.environ.get("KITECAM_CONFIG", "/srv/kitecam/config.json")
 # detector never pairs a frame with the next one's view.
 latest_frames = None
 latest_view = None   # newest public view (cropped, with text), before JPEG
-latest_spots = None  # (time, [(cx, cy, score)]): the search model's newest spots
+latest_spots = None  # (search time, spots, exact levelled frame searched)
 SPOTS_MAX_AGE_S = 3.0  # saved with a band sample only if this fresh
 camera_started = None
 live_state = {"ready": False, "checked": 0.0, "kites": [], "maybe": [], "area": None}
@@ -356,9 +356,8 @@ def cameraLoop(video_capture):
             if sun.is_daylight(CONFIG_PATH):
                 band = save_sample(raw)
                 if band is not None:
-                    day, stem, (x0, y0, x1, y1) = band
-                    burst = (os.path.join(BURSTS_DIR, day, stem + ".jpg"), band[2],
-                             [raw[y0:y1, x0:x1].copy()])
+                    day, stem, box, first = band
+                    burst = (os.path.join(BURSTS_DIR, day, stem + ".jpg"), box, [first])
             last_sample = time.time()
 
         frame = crop(raw)
@@ -438,7 +437,13 @@ def detectKites():
             raw, view = frames
             now = time.time()
             ready = detector.update(raw, now)
-            latest_spots = detector.search.last if detector.search is not None else None
+            last = detector.search.last if detector.search is not None else None
+            # A throttled search retains its previous result. Never attach
+            # those coordinates to the new frame.
+            if last is None:
+                latest_spots = None
+            elif last[0] == now:
+                latest_spots = (now, last[1], raw)
             views.append((now, view))
             live_state = {"ready": ready, "checked": time.time(), "kites": detector.kites(),
                           "maybe": detector.maybe(), "area": detector.water.polygon,
@@ -743,10 +748,17 @@ def crop(frame):
 
 def save_sample(raw):
     """Save a sample. For a band sample, also its search spots (if the search
-    model is on), and return (day, name without .jpg, band box) for its burst;
+    model is on), and return (day, name without .jpg, band box, first burst image) for its burst;
     None for a full frame or if it wasn't saved."""
     global last_full_sample
-    now = datetime.datetime.now()
+    stamp = time.time()
+    full = stamp - last_full_sample >= SAMPLE_FULL_EVERY_S
+    spots = latest_spots
+    if not full and spots is not None and 0 <= stamp - spots[0] <= SPOTS_MAX_AGE_S:
+        stamp, spots, raw = spots
+    else:
+        spots = None
+    now = datetime.datetime.fromtimestamp(stamp)
     day_dir = os.path.join(SAMPLES_DIR, now.strftime("%Y-%m-%d"))
     try:
         os.makedirs(day_dir, exist_ok=True)
@@ -754,7 +766,7 @@ def save_sample(raw):
         print("sample not saved: %s" % e, flush=True)
         return None
     name, image, box = now.strftime("%H%M%S.jpg"), raw, None
-    if time.time() - last_full_sample < SAMPLE_FULL_EVERY_S:
+    if not full:
         try:
             with open(WATER_PATH) as f:
                 x0, y0, x1, y1 = finder.band(json.load(f)["polygon"])
@@ -764,18 +776,15 @@ def save_sample(raw):
             pass  # no water area: keep the full frame
     if image is raw:
         last_full_sample = time.time()
-    if box is not None:
-        spots = latest_spots
-        # Written first: the labeller takes a sample once its .jpg is there.
-        # Only use recent spots, so a moving kite is still near its spot.
-        if spots is not None and time.time() - spots[0] <= SPOTS_MAX_AGE_S:
-            try:
-                with open(os.path.join(day_dir, name[:-4] + ".spots.json"), "w") as f:
-                    json.dump([[cx, cy, round(score, 3)] for cx, cy, score in spots[1]], f)
-            except OSError as e:
-                print("search spots not saved: %s" % e, flush=True)
+    if box is not None and spots is not None:
+        # Write first: the labeller takes a sample once its .jpg is there.
+        try:
+            with open(os.path.join(day_dir, name[:-4] + ".spots.json"), "w") as f:
+                json.dump([[cx, cy, round(score, 3)] for cx, cy, score in spots], f)
+        except OSError as e:
+            print("search spots not saved: %s" % e, flush=True)
     cv2.imwrite(os.path.join(day_dir, name), image, [cv2.IMWRITE_JPEG_QUALITY, 90])
-    return None if box is None else (now.strftime("%Y-%m-%d"), name[:-4], box)
+    return None if box is None else (now.strftime("%Y-%m-%d"), name[:-4], box, image.copy())
 
 def save_burst(path, frames):
     """The seconds after a sample, stacked top to bottom into one JPEG (written
