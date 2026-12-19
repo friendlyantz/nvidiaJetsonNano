@@ -22,7 +22,7 @@
         .tile .meta { display: flex; justify-content: space-between; font-size: 0.8em;
                       color: var(--muted); padding: 4px 2px 0; }
         .tile .meta a { color: var(--muted); }
-        .tile.not { border-color: var(--not-kite); }
+        .tile.not, .tile.not-rider { border-color: var(--not-kite); }
         .tile.kite { border-color: var(--kite); }
         .tile.unsure { border-color: var(--unsure); }
         .tile.rider { border-color: var(--rider); }
@@ -33,7 +33,8 @@
         .tile.unsure .tag { display: block; background: var(--unsure); }
         .tile.rider .tag { display: block; background: var(--rider); }
         .tile.wing .tag { display: block; background: var(--wing); }
-        .tile.not .tag { display: block; background: var(--not-kite); }
+        .tile.not .tag, .tile.not-rider .tag { display: block; background: var(--not-kite); }
+        .tile.clear .tag { display: block; background: var(--text); }
         .tile .p { position: absolute; right: 8px; top: 8px; font-size: 0.75em; padding: 1px 5px;
                    border-radius: 4px; background: rgba(0, 0, 0, 0.65); color: var(--text); }
         .bar { position: sticky; bottom: 0; background: var(--bg); padding: 10px 0;
@@ -97,11 +98,11 @@
     </p>
     {% if rider_view %}
     <p class="help">
-        Tap once for Rider, again for Unsure, and once more to clear. Save changes records the selected tiles.
-        Unsure keeps the crop out of training.
+        Tap once for Rider, again for Unsure, and once more for Not rider.
+        Save page marks untouched tiles as Not rider. They can still be labelled on Kites.
         {% if has_rider_model %}Rider scores closest to 50% come first. Tiles awaiting a score come last.
         {% else %}Without rider scores, tiles appear newest first.{% endif %}
-        The queue shows unlabelled crops.
+        Scores under 50% start with a red Not rider label.
         Use “where” to centre a separate crop on a rider elsewhere in the tile.
         <a class="nav" href="/add?view=riders">Add a rider the finder missed</a> ·
         <a class="nav" href="/?review=missed-riders">Review possible missed riders</a>
@@ -115,9 +116,11 @@
         {% endfor %}
     </nav>
     <p class="help">
-        {% if review_state == 'not' %}Crops marked not kite, highest {{ review[1] }} score first.
+        {% if review_key == 'missed-riders' %}Crops marked not rider or not kite, highest rider score first.
+        {% elif review_state == 'not' %}Crops marked not kite, highest kite score first.
         {% else %}Crops labelled {{ review[1] }}, lowest {{ review[1] }} score first.{% endif %}
-        Tiles awaiting a score come last. Tap a tile to cycle through Not kite, Kite, Rider, Wing and Unsure.
+        Tiles awaiting a score come last. Tap a tile to cycle through labels.
+        {% if review_key == 'missed-riders' %}On a Not rider tile, choose Return to queue to clear that decision.{% endif %}
         Choose Save changes to keep your edits. Unsure keeps the crop out of training.
     </p>
     {% elif sure %}
@@ -132,9 +135,9 @@
     <p class="help">
         Tap the kites (green). Tap again for a rider (blue: a person in the water, usually the
         dark spot below-left of a kite), again for a wing (violet: a handheld wing or sail at the
-        rider: wing foilers, windsurfers), again for unsure (amber), once more to clear. A kite
+        rider: wing foilers, windsurfers), again for unsure (amber), once more for not kite (red). A kite
         foiler's kite is a kite.
-        Save marks everything else on the page as not a kite.
+        Kite scores under 50% start with a red Not kite label. Save page marks all untouched tiles as not kite.
         The small inset is the same spot a minute earlier. "where" shows the spot wider: if a
         kite sits off-centre in its crop, tap the kite there to save a crop centred on it, and this
         tile turns unsure so the off-centre one stays out of training.
@@ -159,13 +162,19 @@
         <p class="group">The model thinks these aren't kites: tap any that are.</p>
         {% endif %}
         {% endif %}
-        <div class="tile{% if review %} {{ review_state }}{% endif %}" data-id="{{ c['id'] }}"
-             tabindex="0" aria-label="Candidate {{ c['id'] }}{% if review %}, {{ 'not kite' if review_state == 'not' else review_state }}{% endif %}"
+        {% set state = '' %}
+        {% if review %}{% set state = c['review_state'] %}
+        {% elif rider_view and c['rider_score'] is not none and c['rider_score'] < 0.5 %}{% set state = 'not-rider' %}
+        {% elif not rider_view and not sure and c['kite_p'] is not none and c['kite_p'] < 0.5 %}{% set state = 'not' %}
+        {% endif %}
+        {% set state_name = 'not kite' if state == 'not' else ('not rider' if state == 'not-rider' else state) %}
+        <div class="tile{% if state %} {{ state }}{% endif %}" data-id="{{ c['id'] }}"
+             tabindex="0" aria-label="Candidate {{ c['id'] }}{% if state %}, {{ state_name }}{% endif %}"
              data-cx="{{ c['cx'] }}" data-cy="{{ c['cy'] }}"
-             {% if review %}data-original="{{ review_state }}" data-state="{{ review_state }}"{% endif %}
+             {% if review %}data-original="{{ state }}"{% endif %}{% if state %} data-state="{{ state }}"{% endif %}
              data-ax="{{ c['ax'] }}" data-ay="{{ c['ay'] }}"
              data-x="{{ c['x'] }}" data-y="{{ c['y'] }}" data-w="{{ c['w'] }}" data-h="{{ c['h'] }}">
-            <span class="tag">{% if review %}{{ 'not kite' if review_state == 'not' else review_state }}{% endif %}</span>
+            <span class="tag">{{ state_name }}</span>
             {% if rider_view %}
             {% if c['rider_score'] is not none %}<span class="p" title="the model's P(rider)">{{ (c['rider_score'] * 100) | round | int }}%</span>{% endif %}
             {% elif review %}
@@ -181,7 +190,7 @@
         {% endfor %}
     </div>
     <div class="bar">
-        <button class="save" id="save">{% if rider_view or review %}Save changes{% else %}Save page{% endif %}</button>
+        <button class="save" id="save">{% if review %}Save changes{% else %}Save page{% endif %}</button>
         <span class="stats" id="summary"></span>
         {% if (rider_view or review) and page > 0 %}<a class="nav" href="/?{{ page_query }}&amp;page={{ page - 1 }}">← previous</a>{% endif %}
         {% if more %}<a class="nav" href="/?{{ page_query }}&amp;page={{ page + 1 }}">next page →</a>{% endif %}
@@ -238,8 +247,8 @@
         var REVIEW = {{ 'true' if review else 'false' }};
         // Sure kites start as kites, and the first tap makes one not kite.
         var SURE = {{ 'true' if sure else 'false' }};
-        var STATES = [REVIEW ? 'not' : '', 'kite', 'rider', 'wing', 'unsure'];
-        if (RIDER_VIEW) STATES = ['', 'rider', 'unsure'];
+        var STATES = ['not', 'kite', 'rider', 'wing', 'unsure'];
+        if (RIDER_VIEW) STATES = ['not-rider', 'rider', 'unsure'];
         if (SURE) STATES = ['kite', 'not', 'rider', 'wing', 'unsure'];
         var tiles = Array.prototype.slice.call(document.querySelectorAll('.tile'));
         var save = document.getElementById('save');
@@ -255,23 +264,24 @@
             var u = document.querySelectorAll('.tile.unsure').length;
             var r = document.querySelectorAll('.tile.rider').length;
             var g = document.querySelectorAll('.tile.wing').length;
-            if (RIDER_VIEW && save) save.disabled = r + u === 0;
-            if (s) s.textContent = RIDER_VIEW ? r + ' rider, ' + u + ' unsure'
+            if (s) s.textContent = RIDER_VIEW ? r + ' rider, ' + u + ' unsure, ' + (tiles.length - r - u) + ' not rider'
                                           : k + ' kite, ' + r + ' rider, ' + g + ' wing, ' + u + ' unsure, ' + (tiles.length - k - r - g - u) + ' not kite';
         }
         function setState(t, next) {
-            t.classList.remove('not', 'kite', 'rider', 'wing', 'unsure');
+            t.classList.remove('not', 'not-rider', 'clear', 'kite', 'rider', 'wing', 'unsure');
             if (next) t.classList.add(next);
             t.dataset.state = next;
-            var name = next === 'not' ? 'not kite' : next;
+            var names = { not: 'not kite', 'not-rider': 'not rider', clear: 'return to queue' };
+            var name = names[next] || next;
             t.querySelector('.tag').textContent = name;
             t.setAttribute('aria-label', 'Candidate ' + t.dataset.id + (name ? ', ' + name : ''));
             summary();
         }
         tiles.forEach(function (t) {
+            var states = t.dataset.original === 'not-rider' ? ['not-rider', 'rider', 'unsure', 'clear'] : STATES;
             function cycle() {
-                var i = STATES.indexOf(t.dataset.state || '');
-                setState(t, STATES[(i + 1) % STATES.length]);
+                var i = states.indexOf(t.dataset.state || states[0]);
+                setState(t, states[(i + 1) % states.length]);
             }
             t.addEventListener('click', function (e) {
                 if (!e.target.closest('a')) cycle();
@@ -291,7 +301,8 @@
             });
         }
         if (save) save.addEventListener('click', function () {
-            var body = { kite: [], rider: [], wing: [], unsure: [], not: [], riders_only: RIDER_VIEW, implicit_not: !REVIEW };
+            var body = { kite: [], rider: [], wing: [], unsure: [], not: [], not_rider: [], clear_not_rider: [],
+                         riders_only: RIDER_VIEW, implicit_not: !REVIEW };
             tiles.forEach(function (t) {
                 var s = t.dataset.state || '';
                 if (REVIEW && s === t.dataset.original) return;
@@ -299,7 +310,9 @@
                 else if (s === 'rider') body.rider.push(+t.dataset.id);
                 else if (s === 'wing') body.wing.push(+t.dataset.id);
                 else if (s === 'unsure') body.unsure.push(+t.dataset.id);
-                else if (s === 'not' || (!REVIEW && !RIDER_VIEW)) body.not.push(+t.dataset.id);
+                else if (s === 'clear') body.clear_not_rider.push(+t.dataset.id);
+                else if (RIDER_VIEW) body.not_rider.push(+t.dataset.id);
+                else if (s === 'not' || !REVIEW) body.not.push(+t.dataset.id);
             });
             save.disabled = true;
             post('/label', body).then(function () { location.reload(); })
@@ -409,7 +422,7 @@
                         msg = res.relabelled ? 'The finder already had that spot: relabelled it ' + label + '.'
                                              : 'Saved a centred crop as ' + label + '.';
                         var s = t.dataset.state || '';
-                        if ((label === 'kite' && (s === '' || s === 'kite')) ||
+                        if ((label === 'kite' && (s === '' || s === 'not' || s === 'kite')) ||
                             (REVIEW && label === 'rider' && s === 'rider')) {
                             setState(t, 'unsure');
                             msg += ' This tile is now unsure' + (REVIEW ? ' (Save changes to keep it).' : ' (Save page to keep it).');

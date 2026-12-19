@@ -6,7 +6,7 @@ webcam/app.py saves, keeps a small crop of every candidate and lists them in a
 SQLite database. The page shows the crops: tap the kites, save, and everything
 else on the page counts as not a kite. Those labels train the kite model.
 Once a kite model is live, it scores each unlabelled crop. The rider queue
-uses a separate rider model and saves only the riders selected. Kites the
+uses a separate rider model and records its own negatives. Kites the
 finder misses (white ones against the far shore, mostly) can be added by hand
 on /add: click one on a recent sample and its crop is saved, labelled. A
 tile whose kite sits off-centre can be fixed from its "where" view: tap the
@@ -187,6 +187,7 @@ CREATE TABLE IF NOT EXISTS candidates (
     prev_crop TEXT NOT NULL,
     label INTEGER,
     labelled_at TEXT,
+    not_rider_at TEXT, -- marked Not rider independently of the kite label
     kite_p REAL,    -- the model's P(kite), for unlabelled and not-kite crops; NULL without a model
     p_model INTEGER, -- st_mtime_ns of the model file that gave kite_p
     rider_p REAL,
@@ -211,7 +212,7 @@ def migrate(conn):
     """Columns added since the table was first made."""
     have = [r[1] for r in conn.execute("PRAGMA table_info(candidates)")]
     for name, kind in (("kite_p", "REAL"), ("p_model", "INTEGER"), ("added", "INTEGER"), ("changed", "INTEGER"),
-                       ("rider_p", "REAL"), ("rider_model", "INTEGER")):
+                       ("rider_p", "REAL"), ("rider_model", "INTEGER"), ("not_rider_at", "TEXT")):
         if name not in have:
             conn.execute("ALTER TABLE candidates ADD COLUMN %s %s" % (name, kind))
     conn.commit()
@@ -270,7 +271,8 @@ def prune_old():
     """Delete unlabelled crops (and their rows) and sample days older than KEEP_DAYS."""
     cutoff = datetime.date.today() - datetime.timedelta(days=KEEP_DAYS)
     with db_lock, closing(connect()) as conn:
-        rows = conn.execute("SELECT id, crop, prev_crop FROM candidates WHERE label IS NULL AND taken < ?",
+        rows = conn.execute("SELECT id, crop, prev_crop FROM candidates"
+                            " WHERE label IS NULL AND not_rider_at IS NULL AND taken < ?",
                             (cutoff.strftime("%Y-%m-%d"),)).fetchall()
         for _, crop, prev in rows:
             for path in (crop, prev, crop and loop_path(crop)):
@@ -617,7 +619,7 @@ def index():
             todo = conn.execute(
                 "SELECT id, taken, busy, x, y, w, h, crop,"
                 " CASE WHEN rider_model = ? THEN rider_p END AS rider_score"
-                " FROM candidates WHERE label IS NULL"
+                " FROM candidates WHERE label IS NULL AND not_rider_at IS NULL"
                 " ORDER BY rider_score IS NULL, ABS(rider_score - 0.5), taken DESC, id DESC"
                 " LIMIT ? OFFSET ?", (rider_version, PAGE_SIZE + 1, page * PAGE_SIZE)).fetchall()
         elif review:
@@ -625,10 +627,13 @@ def index():
             probability, version = ("rider_p", "rider_model") if target == "rider" else ("kite_p", "p_model")
             mtime = rider_version if target == "rider" else model_mtime(finder.MODEL_PATH)
             order = "DESC" if label == NOT_KITE else "ASC"
+            eligible = "label = ?"
+            if review_key == "missed-riders":
+                eligible += " OR (label IS NULL AND not_rider_at IS NOT NULL)"
             todo = conn.execute(
-                "SELECT id, taken, busy, x, y, w, h, crop,"
+                "SELECT id, taken, busy, x, y, w, h, crop, label,"
                 " CASE WHEN %s = ? THEN %s END AS review_score" % (version, probability) +
-                " FROM candidates WHERE label = ? ORDER BY review_score IS NULL,"
+                " FROM candidates WHERE " + eligible + " ORDER BY review_score IS NULL,"
                 " review_score %s, taken DESC, id DESC LIMIT ? OFFSET ?" % order,
                 (mtime, label, PAGE_SIZE + 1, page * PAGE_SIZE)).fetchall()
         elif sure:
@@ -665,6 +670,8 @@ def index():
         crop_file = c.get("crop") or ""
         c["loop"] = bool(crop_file) and os.path.exists(loop_path(crop_file))
         c["search"] = crop_file.endswith("_search.png")
+        if review:
+            c["review_state"] = REVIEW_STATES.get(c["label"], "not-rider")
     # A 10% and a 90% are equally unsure, so a page mixes the two. Shown with
     # the model's likely kites first, the real kites to tap sit together.
     if not rider_view and not review and not sure:
@@ -984,23 +991,30 @@ def save_labels():
         updates = [(label, stamp, int(cid))
                    for key, label in (("rider", RIDER), ("unsure", UNSURE))
                    for cid in data.get(key, [])]
+        skipped = [(stamp, int(cid)) for cid in data.get("not_rider", [])]
         with db_lock, closing(connect()) as conn:
-            cursor = conn.executemany(
-                "UPDATE candidates SET label = ?, labelled_at = ? WHERE id = ? AND label IS NULL",
-                updates)
+            pending = " WHERE id = ? AND label IS NULL AND not_rider_at IS NULL"
+            saved = conn.executemany("UPDATE candidates SET label = ?, labelled_at = ?" + pending,
+                                     updates).rowcount
+            saved += conn.executemany("UPDATE candidates SET not_rider_at = ?" + pending,
+                                      skipped).rowcount
             conn.commit()
-        return jsonify(saved=cursor.rowcount)
+        return jsonify(saved=saved)
     updates = [(value, stamp, int(cid))
                for key, value in (("kite", KITE), ("rider", RIDER), ("wing", WING), ("unsure", UNSURE),
                                   ("not", NOT_KITE))
                for cid in data.get(key, [])]
     implicit_not = data.get("implicit_not") is True
+    cleared = [(int(cid),) for cid in data.get("clear_not_rider", [])]
     with db_lock, closing(connect()) as conn:
-        conn.executemany("UPDATE candidates SET label = ?, labelled_at = ? WHERE id = ?"
-                         " AND (NOT ? OR label IS NULL)",
-                         [(value, stamp, cid, implicit_not and value == NOT_KITE) for value, stamp, cid in updates])
+        saved = conn.executemany(
+            "UPDATE candidates SET label = ?, labelled_at = ? WHERE id = ? AND (NOT ? OR label IS NULL)",
+            [(value, stamp, cid, implicit_not and value == NOT_KITE) for value, stamp, cid in updates]).rowcount
+        saved += conn.executemany(
+            "UPDATE candidates SET not_rider_at = NULL WHERE id = ? AND label IS NULL AND not_rider_at IS NOT NULL",
+            cleared).rowcount
         conn.commit()
-    return jsonify(saved=len(updates))
+    return jsonify(saved=saved)
 
 
 def recent_samples(n):

@@ -54,6 +54,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from finder import CROP as SIZE, CUT, LIVE_MAX_LONG, LIVE_MIN_AREA, LIVE_MIN_LONG, LIVE_MIN_SCORE, prep  # noqa: E402  (the Jetson preps crops the same way)
 
 NOT_KITE, KITE, UNSURE, RIDER, WING = 0, 1, 2, 3, 4
+NOT_RIDER = 5  # training metadata for crops explicitly marked not rider
 JETSON_CROPS = "/srv/kitecam/data/candidates"
 # Share of the training draws: kites, the hard not-kites (mined/hard), and
 # everything else. More hard share cuts false clips on boats but costs far
@@ -74,10 +75,13 @@ def is_strong(score, area, w, h):
 
 
 def load(data_dir, positive=KITE):
-    conn = sqlite3.connect(os.path.join(data_dir, "kitecam.db"))
-    rows = conn.execute(
-        "SELECT taken, crop, label, score, area, w, h FROM candidates"
-        " WHERE label IS NOT NULL AND label != ?", (UNSURE,)).fetchall()
+    with sqlite3.connect(os.path.join(data_dir, "kitecam.db")) as conn:
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(candidates)")}
+        where = "label IS NOT NULL AND label != ?"
+        if positive == RIDER and "not_rider_at" in columns:
+            where += " OR (label IS NULL AND not_rider_at IS NOT NULL)"
+        rows = conn.execute("SELECT taken, crop, label, score, area, w, h FROM candidates WHERE " + where,
+                            (UNSURE,)).fetchall()
     images, meta = [], []
     for taken, crop, label, score, area, w, h in rows:
         if any(a <= taken < b for a, b in MOVING):
@@ -89,7 +93,8 @@ def load(data_dir, positive=KITE):
         if img.shape[0] != SIZE:  # shrunk here as prep() would, so all stack together
             img = cv2.resize(img, (SIZE, SIZE), interpolation=cv2.INTER_AREA)
         images.append(img)
-        meta.append({"day": taken[:10], "taken": taken, "label": label, "positive": int(label == positive),
+        meta.append({"day": taken[:10], "taken": taken, "label": NOT_RIDER if label is None else label,
+                     "positive": int(label == positive),
                      "strong": is_strong(score, area, w, h)})
     if not images:
         raise ValueError("No readable labelled crops in %s" % data_dir)
@@ -202,7 +207,7 @@ def report(p, meta):
     and for the subset the live rule would box (strong)."""
     groups = {}
     for m, prob in zip(meta, p):
-        name = {KITE: "kite", RIDER: "rider", WING: "wing"}.get(m["label"], "not kite")
+        name = {KITE: "kite", RIDER: "rider", WING: "wing", NOT_RIDER: "not rider"}.get(m["label"], "not kite")
         for scope in ("all", "strong"):
             if scope == "all" or m["strong"]:
                 groups.setdefault((scope, name), []).append(prob)
