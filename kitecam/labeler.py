@@ -618,7 +618,7 @@ def index():
                 "SELECT id, taken, busy, x, y, w, h, crop,"
                 " CASE WHEN rider_model = ? THEN rider_p END AS rider_score"
                 " FROM candidates WHERE label IS NULL"
-                " ORDER BY rider_score IS NULL, rider_score DESC, taken DESC, id DESC"
+                " ORDER BY rider_score IS NULL, ABS(rider_score - 0.5), taken DESC, id DESC"
                 " LIMIT ? OFFSET ?", (rider_version, PAGE_SIZE + 1, page * PAGE_SIZE)).fetchall()
         elif review:
             label, target, _ = review

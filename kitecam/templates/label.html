@@ -99,7 +99,7 @@
     <p class="help">
         Tap once for Rider, again for Unsure, and once more to clear. Save changes records the selected tiles.
         Unsure keeps the crop out of training.
-        {% if has_rider_model %}Scored tiles are ordered by rider likelihood. Tiles awaiting a score come last.
+        {% if has_rider_model %}Rider scores closest to 50% come first. Tiles awaiting a score come last.
         {% else %}Without rider scores, tiles appear newest first.{% endif %}
         The queue shows unlabelled crops.
         Use “where” to centre a separate crop on a rider elsewhere in the tile.
