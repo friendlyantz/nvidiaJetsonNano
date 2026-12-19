@@ -121,7 +121,6 @@ REVIEW_FILTERS = {
     "missed-kites": (NOT_KITE, "kite", "Possible missed kites"),
     "missed-riders": (NOT_KITE, "rider", "Possible missed riders"),
 }
-LABEL_CHOICES = (("not", "Not kite"), ("kite", "Kite"), ("rider", "Rider"), ("wing", "Wing"), ("unsure", "Unsure"))
 REVIEW_STATES = {NOT_KITE: "not", KITE: "kite", RIDER: "rider"}
 AREA_BGR = (233, 133, 144)  # #9085e9, violet: named areas like west beach
 
@@ -675,7 +674,7 @@ def index():
         c["ax"], c["ay"] = around_origin(c["cx"], c["cy"])
     return render_template("label.html", todo=todo, days=days, frames=frames,
                            review=review, page=page, more=more, show_all=show_all, sure=sure,
-                           review_key=review_key, review_filters=REVIEW_FILTERS, label_choices=LABEL_CHOICES,
+                           review_key=review_key, review_filters=REVIEW_FILTERS,
                            review_state=REVIEW_STATES[review[0]] if review else None,
                            page_query="view=riders" if rider_view else "review=%s" % review_key,
                            rider_view=rider_view, has_rider_model=rider_version is not None,
@@ -983,10 +982,13 @@ def save_labels():
     data = request.get_json(force=True)
     stamp = now_text()
     if data.get("riders_only") is True:
+        updates = [(label, stamp, int(cid))
+                   for key, label in (("rider", RIDER), ("unsure", UNSURE))
+                   for cid in data.get(key, [])]
         with db_lock, closing(connect()) as conn:
             cursor = conn.executemany(
                 "UPDATE candidates SET label = ?, labelled_at = ? WHERE id = ? AND (" + RIDER_QUEUE + ")",
-                [(RIDER, stamp, int(cid)) for cid in data.get("rider", [])])
+                updates)
             conn.commit()
         return jsonify(saved=cursor.rowcount)
     updates = [(value, stamp, int(cid))

@@ -19,13 +19,10 @@
         .tile img.now { display: block; width: 100%; aspect-ratio: 1; image-rendering: pixelated; }
         .tile img.prev { position: absolute; right: 6px; bottom: 30px; width: 30%;
                          image-rendering: pixelated; border: 1px solid #000; opacity: 0.9; }
-        .tile[data-original] { cursor: default; }
-        .tile[data-original] img.prev { bottom: 57px; }
         .tile .meta { display: flex; justify-content: space-between; font-size: 0.8em;
                       color: var(--muted); padding: 4px 2px 0; }
         .tile .meta a { color: var(--muted); }
-        .tile .review-label { display: block; width: 100%; margin-top: 4px; font: inherit;
-                              color: var(--text); background: var(--panel); border: 1px solid var(--muted); }
+        .tile.not { border-color: var(--muted); }
         .tile.kite { border-color: var(--kite); }
         .tile.unsure { border-color: var(--unsure); }
         .tile.rider { border-color: var(--rider); }
@@ -36,6 +33,7 @@
         .tile.unsure .tag { display: block; background: var(--unsure); }
         .tile.rider .tag { display: block; background: var(--rider); }
         .tile.wing .tag { display: block; background: var(--wing); }
+        .tile.not .tag { display: block; background: var(--muted); }
         .tile .p { position: absolute; right: 8px; top: 8px; font-size: 0.75em; padding: 1px 5px;
                    border-radius: 4px; background: rgba(0, 0, 0, 0.65); color: var(--text); }
         .bar { position: sticky; bottom: 0; background: var(--bg); padding: 10px 0;
@@ -99,7 +97,8 @@
     </p>
     {% if rider_view %}
     <p class="help">
-        Tap tiles centred on a person riding. Save riders records just the tiles you select.
+        Tap once for Rider, again for Unsure, and once more to clear. Save changes records the selected tiles.
+        Unsure keeps the crop out of training.
         {% if has_rider_model %}Scored tiles are ordered by rider likelihood. Tiles awaiting a score come last.
         {% else %}Rider scores appear when a rider model is installed. Unlabelled tiles appear first, newest first within each group.{% endif %}
         The queue also includes earlier crops marked not kite.
@@ -117,8 +116,8 @@
     <p class="help">
         {% if review_state == 'not' %}Crops marked not kite, highest {{ review[1] }} score first.
         {% else %}Crops labelled {{ review[1] }}, lowest {{ review[1] }} score first.{% endif %}
-        Tiles awaiting a score come last. Use the dropdown to correct a label, then choose Save changes.
-        Choose Unsure if you can’t tell what’s at the centre.
+        Tiles awaiting a score come last. Tap a tile to cycle through Not kite, Kite, Rider, Wing and Unsure.
+        Choose Save changes to keep your edits. Unsure keeps the crop out of training.
     </p>
     {% elif sure %}
     <p class="help">
@@ -159,11 +158,13 @@
         <p class="group">The model thinks these aren't kites: tap any that are.</p>
         {% endif %}
         {% endif %}
-        <div class="tile" data-id="{{ c['id'] }}" data-cx="{{ c['cx'] }}" data-cy="{{ c['cy'] }}"
+        <div class="tile{% if review %} {{ review_state }}{% endif %}" data-id="{{ c['id'] }}"
+             tabindex="0" aria-label="Candidate {{ c['id'] }}{% if review %}, {{ 'not kite' if review_state == 'not' else review_state }}{% endif %}"
+             data-cx="{{ c['cx'] }}" data-cy="{{ c['cy'] }}"
              {% if review %}data-original="{{ review_state }}" data-state="{{ review_state }}"{% endif %}
              data-ax="{{ c['ax'] }}" data-ay="{{ c['ay'] }}"
              data-x="{{ c['x'] }}" data-y="{{ c['y'] }}" data-w="{{ c['w'] }}" data-h="{{ c['h'] }}">
-            <span class="tag"></span>
+            <span class="tag">{% if review %}{{ 'not kite' if review_state == 'not' else review_state }}{% endif %}</span>
             {% if rider_view %}
             {% if c['rider_score'] is not none %}<span class="p" title="the model's P(rider)">{{ (c['rider_score'] * 100) | round | int }}%</span>{% endif %}
             {% elif review %}
@@ -175,18 +176,11 @@
                 <span>{{ c['taken'][5:16] }}{% if c['busy'] %} · busy{% endif %}{% if not review and c['changed'] %} · <span title="from the live finder: a public box unless the model learns otherwise">live</span>{% endif %}{% if c['search'] %} · <span title="found by the search model on the GPU">search</span>{% endif %}</span>
                 <a class="where" href="/context/{{ c['id'] }}.jpg" target="_blank" rel="noopener">where</a>
             </div>
-            {% if review %}
-            <select class="review-label" aria-label="Label for candidate {{ c['id'] }}">
-                {% for value, name in label_choices %}
-                <option value="{{ value }}"{% if value == review_state %} selected{% endif %}>{{ name }}</option>
-                {% endfor %}
-            </select>
-            {% endif %}
         </div>
         {% endfor %}
     </div>
     <div class="bar">
-        <button class="save" id="save">{% if rider_view %}Save riders{% elif review %}Save changes{% else %}Save page{% endif %}</button>
+        <button class="save" id="save">{% if rider_view or review %}Save changes{% else %}Save page{% endif %}</button>
         <span class="stats" id="summary"></span>
         {% if (rider_view or review) and page > 0 %}<a class="nav" href="/?{{ page_query }}&amp;page={{ page - 1 }}">← previous</a>{% endif %}
         {% if more %}<a class="nav" href="/?{{ page_query }}&amp;page={{ page + 1 }}">next page →</a>{% endif %}
@@ -243,7 +237,9 @@
         var REVIEW = {{ 'true' if review else 'false' }};
         // Sure kites start as kites, and the first tap makes one not kite.
         var SURE = {{ 'true' if sure else 'false' }};
-        var STATES = RIDER_VIEW ? ['', 'rider'] : SURE ? ['kite', '', 'rider', 'wing', 'unsure'] : ['', 'kite', 'rider', 'wing', 'unsure'];
+        var STATES = [REVIEW ? 'not' : '', 'kite', 'rider', 'wing', 'unsure'];
+        if (RIDER_VIEW) STATES = ['', 'rider', 'unsure'];
+        if (SURE) STATES = ['kite', '', 'rider', 'wing', 'unsure'];
         var tiles = Array.prototype.slice.call(document.querySelectorAll('.tile'));
         var save = document.getElementById('save');
         function summary() {
@@ -258,31 +254,31 @@
             var u = document.querySelectorAll('.tile.unsure').length;
             var r = document.querySelectorAll('.tile.rider').length;
             var g = document.querySelectorAll('.tile.wing').length;
-            if (RIDER_VIEW && save) save.disabled = r === 0;
-            if (s) s.textContent = RIDER_VIEW ? r + ' selected'
+            if (RIDER_VIEW && save) save.disabled = r + u === 0;
+            if (s) s.textContent = RIDER_VIEW ? r + ' rider, ' + u + ' unsure'
                                           : k + ' kite, ' + r + ' rider, ' + g + ' wing, ' + u + ' unsure, ' + (tiles.length - k - r - g - u) + ' not kite';
         }
         function setState(t, next) {
-            t.classList.remove('kite', 'rider', 'wing', 'unsure');
+            t.classList.remove('not', 'kite', 'rider', 'wing', 'unsure');
+            if (next) t.classList.add(next);
             t.dataset.state = next;
-            if (REVIEW) {
-                t.querySelector('.review-label').value = next;
-            } else {
-                if (next) t.classList.add(next);
-                t.querySelector('.tag').textContent = next;
-            }
+            var name = next === 'not' ? 'not kite' : next;
+            t.querySelector('.tag').textContent = name;
+            t.setAttribute('aria-label', 'Candidate ' + t.dataset.id + (name ? ', ' + name : ''));
             summary();
         }
         tiles.forEach(function (t) {
-            if (REVIEW) {
-                var select = t.querySelector('.review-label');
-                select.addEventListener('change', function () { setState(t, select.value); });
-                return;
-            }
-            t.addEventListener('click', function (e) {
-                if (e.target.tagName === 'A') return;
+            function cycle() {
                 var i = STATES.indexOf(t.dataset.state || '');
                 setState(t, STATES[(i + 1) % STATES.length]);
+            }
+            t.addEventListener('click', function (e) {
+                if (!e.target.closest('a')) cycle();
+            });
+            t.addEventListener('keydown', function (e) {
+                if (e.target !== t || (e.key !== 'Enter' && e.key !== ' ')) return;
+                e.preventDefault();
+                if (!e.repeat) cycle();
             });
         });
         if (SURE) tiles.forEach(function (t) { setState(t, 'kite'); });
