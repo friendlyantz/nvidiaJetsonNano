@@ -100,10 +100,11 @@
         Tap once for Rider, again for Unsure, and once more to clear. Save changes records the selected tiles.
         Unsure keeps the crop out of training.
         {% if has_rider_model %}Scored tiles are ordered by rider likelihood. Tiles awaiting a score come last.
-        {% else %}Rider scores appear when a rider model is installed. Unlabelled tiles appear first, newest first within each group.{% endif %}
-        The queue also includes earlier crops marked not kite.
+        {% else %}Without rider scores, tiles appear newest first.{% endif %}
+        The queue shows unlabelled crops.
         Use “where” to centre a separate crop on a rider elsewhere in the tile.
-        <a class="nav" href="/add?view=riders">Add a rider the finder missed</a>
+        <a class="nav" href="/add?view=riders">Add a rider the finder missed</a> ·
+        <a class="nav" href="/?review=missed-riders">Review possible missed riders</a>
     </p>
     {% elif review %}
     <nav class="stats" aria-label="Label review filters">

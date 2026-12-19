@@ -114,7 +114,6 @@ SAMPLE_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}/\d{6}(_band_\d+_\d+)?\.jpg$")
 # WING: a handheld wing or sail at the rider (wing foilers, windsurfers). A
 # kite foiler's kite is still KITE and the person still RIDER.
 NOT_KITE, KITE, UNSURE, RIDER, WING = 0, 1, 2, 3, 4
-RIDER_QUEUE = "label IS NULL OR label = %d" % NOT_KITE
 REVIEW_FILTERS = {
     "kites": (KITE, "kite", "Kite labels"),
     "riders": (RIDER, "rider", "Rider labels"),
@@ -618,8 +617,8 @@ def index():
             todo = conn.execute(
                 "SELECT id, taken, busy, x, y, w, h, crop,"
                 " CASE WHEN rider_model = ? THEN rider_p END AS rider_score"
-                " FROM candidates WHERE " + RIDER_QUEUE +
-                " ORDER BY rider_score IS NULL, rider_score DESC, label IS NOT NULL, taken DESC, id DESC"
+                " FROM candidates WHERE label IS NULL"
+                " ORDER BY rider_score IS NULL, rider_score DESC, taken DESC, id DESC"
                 " LIMIT ? OFFSET ?", (rider_version, PAGE_SIZE + 1, page * PAGE_SIZE)).fetchall()
         elif review:
             label, target, _ = review
@@ -987,7 +986,7 @@ def save_labels():
                    for cid in data.get(key, [])]
         with db_lock, closing(connect()) as conn:
             cursor = conn.executemany(
-                "UPDATE candidates SET label = ?, labelled_at = ? WHERE id = ? AND (" + RIDER_QUEUE + ")",
+                "UPDATE candidates SET label = ?, labelled_at = ? WHERE id = ? AND label IS NULL",
                 updates)
             conn.commit()
         return jsonify(saved=cursor.rowcount)
