@@ -49,15 +49,8 @@
         .clips figcaption { text-align: center; font-size: 0.85em; margin-top: 4px; }
         /* Kites out: most kites out at once per 10 minutes, yesterday and
            today, first light to dusk. */
-        .conditions { display: grid; grid-template-columns: minmax(0, 720px) minmax(0, 360px);
-                      gap: 24px; max-width: 1104px; margin: 0 auto; padding: 0 16px; }
-        .conditions h2 { font-size: 1em; font-weight: 600; color: #ddd; text-align: center; margin: 18px 0 8px; }
-        #days:only-child { grid-column: 1 / -1; width: 100%; max-width: 720px; justify-self: center; }
-        #days[hidden] + #tides { grid-column: 1 / -1; }
-        #tides iframe { display: block; width: 100%; max-width: 360px; height: 227px; margin: 0 auto; border: 0; }
-        @media (max-width: 900px) {
-            .conditions { grid-template-columns: minmax(0, 720px); justify-content: center; gap: 0; }
-        }
+        #days { max-width: 720px; margin: 0 auto; padding: 0 16px; }
+        #days h2 { font-size: 1em; font-weight: 600; color: #ddd; text-align: center; margin: 18px 0 8px; }
         .strip { position: relative; }
         .strip svg { display: block; width: 100%; overflow: visible; touch-action: pan-y; }
         .strip svg:focus { outline: none; }
@@ -76,6 +69,7 @@
         .key i.k { width: 8px; height: 10px; border-radius: 2px 2px 0 0; background: #28a95f; }
         .key i.w { width: 12px; height: 9px; background: #3987e54d; border-top: 2px solid #3987e5; }
         .key i.f { width: 12px; height: 9px; background: #3987e524; border-top: 2px dashed #3987e5; }
+        .key i.t { width: 12px; border-top: 2px solid #f6ad55; }
         .credit a { color: #777; }
         .credit { font-size: 0.75em; color: #666; margin: 4px 0 0; }
         footer.links { text-align: center; font-size: 0.85em; margin: 28px 16px 12px; }
@@ -134,29 +128,19 @@
                 <td class="n"><span id="beers"></span><span class="sub" id="beerssub"></span> 🍺</td></tr>
         </table>
     </details>
-    <div class="conditions">
-        <section id="days" hidden>
-            <h2>Kites out</h2>
-            <p class="key" id="key" hidden><i class="k"></i>most kites detected at once<i class="w"></i>wind, knots<span id="keyf"><i class="f"></i>forecast</span></p>
-            <div class="strip">
-                <svg id="strip" role="img" tabindex="0"></svg>
-                <div class="tip" id="tip" aria-live="polite" hidden></div>
-            </div>
-            <p id="where" hidden></p>
-            <p class="credit" id="credit" hidden>Wind: Bureau of Meteorology<span id="creditf"> · forecast: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a></span></p>
-        </section>
-        {% if tides %}
-        <section id="tides" aria-labelledby="tides-title">
-            <h2 id="tides-title">{{ tides.label }}</h2>
-            <iframe src="{{ tides.embed_url }}"
-                    title="{{ tides.label }} predictions" loading="lazy"
-                    referrerpolicy="no-referrer"></iframe>
-            <p class="credit"><a href="{{ tides.details_url }}"
-                                  target="_blank" rel="noopener">Seabreeze tide times</a> ·
-                <a href="{{ tides.bom_url }}" target="_blank" rel="noopener">BOM tide tables</a></p>
-        </section>
-        {% endif %}
-    </div>
+    <section id="days" hidden>
+        <h2>Kites out</h2>
+        <p class="key" id="key" hidden><i class="k"></i>most kites detected at once<span id="keyw"><i class="w"></i>wind, knots</span><span id="keyf"><i class="f"></i>forecast</span><span id="keyt"><i class="t"></i>predicted tide, m</span></p>
+        <div class="strip">
+            <svg id="strip" role="img" tabindex="0"></svg>
+            <div class="tip" id="tip" aria-live="polite" hidden></div>
+        </div>
+        <p id="where" hidden></p>
+        <p class="credit" id="credit" hidden>Wind: Bureau of Meteorology<span id="creditf"> · forecast: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a></span></p>
+        <p class="credit" id="creditt" hidden>Interpolated from {% if tide_url %}<a href="{{ tide_url }}" target="_blank" rel="noopener">Bureau of Meteorology tide predictions</a>{% else %}Bureau of Meteorology tide predictions{% endif %} ·
+            <a href="https://www.bom.gov.au/oceanography/projects/ntc/Tidal_Information_Conditions_of_Use.pdf"
+               target="_blank" rel="noopener">© Commonwealth of Australia and conditions of use</a></p>
+    </section>
     <section id="kites" hidden>
         <h2>Recent kiters</h2>
         <p id="lastkite"></p>
@@ -287,7 +271,7 @@
         // A row: the day's name, then the kite bars (H) in front of the wind.
         var NAME = 14, TOP = 14, H = 44, GAP = 12, AXIS = 18;
         var ROW = NAME + TOP + H;
-        var KITE = '#28a95f', WIND = '#3987e5';
+        var KITE = '#28a95f', WIND = '#3987e5', TIDE = '#f6ad55';
         function rowTop(r) { return r * (ROW + GAP); }
         function windy() {
             return days.days.some(function (day) { return (day.wind || []).some(Boolean); });
@@ -320,6 +304,10 @@
             return parts.length ? ' · ' + parts.join(', ') : '';
         }
         function bins() { return Math.round((days.end - days.start) / days.bin); }
+        function tideAt(day, i) {
+            var tide = day.tide || [];
+            return Number.isFinite(tide[i]) && Number.isFinite(tide[i + 1]) ? (tide[i] + tide[i + 1]) / 2 : null;
+        }
         function el(name, attrs, parent) {
             var e = document.createElementNS('http://www.w3.org/2000/svg', name);
             for (var k in attrs) e.setAttribute(k, attrs[k]);
@@ -376,12 +364,17 @@
             where.hidden = !line;
             var wind = windy();
             var ahead = forecasting();
-            document.getElementById('key').hidden = !wind && !ahead;
+            var tide = days.days.some(function (day) { return (day.tide || []).some(Number.isFinite); });
+            document.getElementById('key').hidden = !wind && !ahead && !tide;
             document.getElementById('credit').hidden = !wind && !ahead;
+            document.getElementById('keyw').hidden = !wind && !ahead;
             document.getElementById('keyf').hidden = !ahead;
             document.getElementById('creditf').hidden = !ahead;
+            document.getElementById('keyt').hidden = !tide;
+            document.getElementById('creditt').hidden = !tide;
             strip.setAttribute('aria-label', 'The most kites detected at once in each ' + Math.round(days.bin / 60) +
-                ' minutes' + (wind ? ', and the wind' : '') + '. ' + days.days.map(function (day, r) {
+                ' minutes' + (wind || ahead ? ', wind in knots' : '') + (tide ? ', predicted tide in metres' : '') +
+                '. ' + days.days.map(function (day, r) {
                     var n = most(day.peaks), s = strongest(day.wind);
                     return NAMES[r] + ': ' + (n ? kites(n) + ' detected at once' : none(day)) +
                         (s >= 0 ? ', wind up to ' + day.wind[s][0] + ' kt.' : '.');
@@ -394,6 +387,13 @@
             var bw = Math.min(slot - (slot >= 6 ? 2 : 1), 24);
             var scale = Math.max.apply(null, [3].concat(days.days.map(function (day) { return most(day.peaks); })));
             var wscale = windScale();
+            var tideLow = 0, tideHigh = 1;
+            days.days.forEach(function (day) {
+                (day.tide || []).filter(Number.isFinite).forEach(function (h) {
+                    tideLow = Math.min(tideLow, h);
+                    tideHigh = Math.max(tideHigh, h);
+                });
+            });
             var bottom = rowTop(days.days.length - 1) + ROW;
             strip.setAttribute('viewBox', '0 0 ' + W + ' ' + (bottom + AXIS));
             strip.setAttribute('height', bottom + AXIS);
@@ -439,6 +439,14 @@
                 }
                 area(day.wind, 0.30, 0.12, false);
                 area(day.forecast, 0.14, 0.06, true);
+                var tidePath = '', connected = false;
+                (day.tide || []).forEach(function (height, i) {
+                    if (!Number.isFinite(height)) { connected = false; return; }
+                    var y = base - 3 - (height - tideLow) / (tideHigh - tideLow) * (H - 6);
+                    tidePath += (connected ? 'L' : 'M') + (i * slot).toFixed(1) + ',' + y.toFixed(1);
+                    connected = true;
+                });
+                if (tidePath) el('path', { d: tidePath, fill: 'none', stroke: TIDE, 'stroke-width': 1.5 }, strip);
                 // The baseline, fainter for the rest of the day still to come.
                 var past = Math.min(day.peaks.length * slot, W);
                 if (past > 0) el('line', { x1: 0, x2: past, y1: base + 0.5, y2: base + 0.5, stroke: '#444' }, strip);
@@ -465,8 +473,10 @@
         }
         function show(r, i) {
             var day = days && days.days[r];
-            var f = day && day.forecast ? day.forecast[i] : null;
-            if (!day || i < 0 || (i >= day.peaks.length && !f)) return hide();
+            if (!day || i < 0 || i >= bins()) return hide();
+            var f = day.forecast ? day.forecast[i] : null;
+            var tide = tideAt(day, i);
+            if (i >= day.peaks.length && !f && tide === null) return hide();
             var p = day.peaks[i], at = day.from + i * days.bin, ahead = i >= day.peaks.length;
             if (!hover || hover[0] !== r || hover[1] !== i) { hover = [r, i]; render(); }
             tip.textContent = '';
@@ -483,6 +493,10 @@
             if (w) {
                 tip.appendChild(document.createElement('br'));
                 tip.appendChild(document.createTextNode(windText(w)));
+            }
+            if (tide !== null) {
+                tip.appendChild(document.createElement('br'));
+                tip.appendChild(document.createTextNode('predicted tide ' + tide.toFixed(2) + ' m'));
             }
             tip.hidden = false;
             var W = strip.parentNode.clientWidth, half = tip.offsetWidth / 2;
@@ -511,14 +525,16 @@
             if (!days) return;
             if (hover) return show(hover[0], hover[1]);
             for (var r = days.days.length - 1; r >= 0; r--)
-                if (days.days[r].peaks.length) return show(r, days.days[r].peaks.length - 1);
+                if (days.days[r].peaks.length || tideAt(days.days[r], 0) !== null)
+                    return show(r, Math.max(0, days.days[r].peaks.length - 1));
         });
         strip.addEventListener('blur', hide);
         strip.addEventListener('keydown', function (e) {
             var step = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] }[e.key];
             if (!days || !hover || !step) return;
             e.preventDefault();
-            var r = Math.min(Math.max(hover[0] + step[0], 0), days.days.length - 1), len = days.days[r].peaks.length;
+            var r = Math.min(Math.max(hover[0] + step[0], 0), days.days.length - 1);
+            var day = days.days[r], len = day.tide ? bins() : day.peaks.length;
             if (len) show(r, Math.min(Math.max(hover[1] + step[1], 0), len - 1));
         });
         window.addEventListener('resize', render);

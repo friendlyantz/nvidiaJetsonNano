@@ -5,6 +5,7 @@ import collections
 import cv2
 import ipaddress
 import json
+import math
 import os
 import re
 import shutil
@@ -237,6 +238,7 @@ TRACKS_DB = os.environ.get("KITECAM_TRACKS_DB", "/srv/kitecam/data/tracks.db")
 LOG_MIN_P = 0.2
 # Latest wind from the nearby station, saved by the labelling service.
 WIND_DB = os.environ.get("KITECAM_WIND_DB", "/srv/kitecam/data/wind.db")
+TIDE_POINTS = os.environ.get("KITECAM_TIDE_POINTS", "/srv/kitecam/data/tides.json")
 wind_cache = {"read": 0.0, "value": None}
 TRACKS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS tracks (
@@ -1054,7 +1056,7 @@ def off_slot(interval_s, window):
 # while the old homepage (a 200 KB still) came from the home connection on
 # every visit.
 def page_conditions():
-    """Public weather links and optional tide chart from the Jetson config."""
+    """Public weather links and the tide source link from the Jetson config."""
     try:
         with open(CONFIG_PATH) as f:
             config = json.load(f)
@@ -1062,15 +1064,9 @@ def page_conditions():
         return [], None
     links = [l for l in config.get("links", [])
              if str(l.get("url", "")).startswith(("https://", "http://")) and l.get("label")]
-    # Keep the tide station's name and URLs in the config, alongside wind.
     tides = config.get("tides")
-    if (not isinstance(tides, dict)
-            or not str(tides.get("embed_url", "")).startswith("https://www.seabreeze.com.au/weather/shared/panel?panel=tides&")
-            or not str(tides.get("details_url", "")).startswith("https://")
-            or not str(tides.get("bom_url", "")).startswith("https://")
-            or not tides.get("label")):
-        tides = None
-    return links, tides
+    tide_url = tides.get("bom_url") if isinstance(tides, dict) else None
+    return links, tide_url if str(tide_url).startswith("https://www.bom.gov.au/") else None
 
 @app.route("/")
 @app.route("/live")
@@ -1079,9 +1075,9 @@ def live():
     # is a shared URL. A bare /latest.jpg would sit in browser caches for
     # hours, because Cloudflare raises the browser max-age to 4 h.
     bucket = int(time.time() // SNAPSHOT_MAX_AGE_S)
-    links, tides = page_conditions()
+    links, tide_url = page_conditions()
     response = Response(render_template("live.html", interval_s=SNAPSHOT_MAX_AGE_S, bucket=bucket,
-                                        recent_s=RECENT_EVERY_S, links=links, tides=tides))
+                                        recent_s=RECENT_EVERY_S, links=links, tide_url=tide_url))
     response.headers["Cache-Control"] = "public, max-age=%d" % PAGE_MAX_AGE_S
     return response
 
@@ -1197,6 +1193,38 @@ def camera_day(when):
         camera_days[day] = span
     return camera_days[day]
 
+def tide_bins(points, times, start, count):
+    """Predicted metres at the strip's bin boundaries, including the last edge."""
+    samples = []
+    for t in range(start, start + (count + 1) * STRIP_BIN_S, STRIP_BIN_S):
+        i = bisect.bisect_right(times, t)
+        if i and times[i - 1] == t:
+            samples.append(points[i - 1][1])
+        elif 0 < i < len(times) and times[i] - times[i - 1] <= 12 * 3600:
+            # Ease between BOM's published high and low water predictions.
+            left, right = points[i - 1], points[i]
+            progress = (t - left[0]) / (right[0] - left[0])
+            weight = (1 - math.cos(math.pi * progress)) / 2
+            samples.append(round(left[1] + weight * (right[1] - left[1]), 3))
+        else:
+            samples.append(None)
+    return samples if any(sample is not None for sample in samples) else None
+
+
+def tide_points():
+    """Load verified, time-ordered [Unix timestamp, metres] prediction pairs."""
+    try:
+        with open(TIDE_POINTS) as f:
+            points = [(int(t), float(h)) for t, h in json.load(f)]
+        if any(not math.isfinite(h) for _, h in points):
+            return []
+        if any(left[0] >= right[0] for left, right in zip(points, points[1:])):
+            return []
+        return points
+    except (OSError, ValueError, TypeError, OverflowError):
+        return []
+
+
 def kite_days(now):
     """Kiting yesterday and today (so far), for the strip on the public page.
 
@@ -1231,6 +1259,9 @@ def kite_days(now):
     start = min([clock_s(s[0]) for s in spans] + [clock_s(t[0]) for t in tracks])
     end = max([clock_s(s[1] - 1) + 1 for s in spans] + [clock_s(t[1]) for t in tracks])
     start, end = start // STRIP_BIN_S * STRIP_BIN_S, -(-end // STRIP_BIN_S) * STRIP_BIN_S
+    count = (end - start) // STRIP_BIN_S
+    tides = tide_points()
+    tide_times = [t for t, _ in tides]
     out = []
     for d in days:
         lt = time.localtime(d)
@@ -1259,7 +1290,8 @@ def kite_days(now):
         out.append({"from": first, "peaks": peaks,
                     "where": [w and [int(round(s)) for s in w] for w in where],
                     "wind": wind_bins(first, len(peaks)),
-                    "forecast": forecast_bins(first, (end - start) // STRIP_BIN_S, now) if d == today else None})
+                    "forecast": forecast_bins(first, count, now) if d == today else None,
+                    "tide": tide_bins(tides, tide_times, first, count) if tides else None})
     return {"start": start, "end": end, "bin": STRIP_BIN_S, "zones": names, "days": out}
 
 
