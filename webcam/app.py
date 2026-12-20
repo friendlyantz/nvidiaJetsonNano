@@ -1053,15 +1053,24 @@ def off_slot(interval_s, window):
 # The homepage is the live page: Cloudflare serves its images from cache,
 # while the old homepage (a 200 KB still) came from the home connection on
 # every visit.
-def page_links():
-    """Links for the bottom of the public page (e.g. wind observations
-    elsewhere), from the config file on the Jetson: they name the spot."""
+def page_conditions():
+    """Public weather links and optional tide chart from the Jetson config."""
     try:
         with open(CONFIG_PATH) as f:
-            links = json.load(f).get("links", [])
+            config = json.load(f)
     except (OSError, ValueError):
-        return []
-    return [l for l in links if str(l.get("url", "")).startswith(("https://", "http://")) and l.get("label")]
+        return [], None
+    links = [l for l in config.get("links", [])
+             if str(l.get("url", "")).startswith(("https://", "http://")) and l.get("label")]
+    # Keep the tide station's name and URLs in the config, alongside wind.
+    tides = config.get("tides")
+    if (not isinstance(tides, dict)
+            or not str(tides.get("embed_url", "")).startswith("https://www.seabreeze.com.au/weather/shared/panel?panel=tides&")
+            or not str(tides.get("details_url", "")).startswith("https://")
+            or not str(tides.get("bom_url", "")).startswith("https://")
+            or not tides.get("label")):
+        tides = None
+    return links, tides
 
 @app.route("/")
 @app.route("/live")
@@ -1070,8 +1079,9 @@ def live():
     # is a shared URL. A bare /latest.jpg would sit in browser caches for
     # hours, because Cloudflare raises the browser max-age to 4 h.
     bucket = int(time.time() // SNAPSHOT_MAX_AGE_S)
+    links, tides = page_conditions()
     response = Response(render_template("live.html", interval_s=SNAPSHOT_MAX_AGE_S, bucket=bucket,
-                                        recent_s=RECENT_EVERY_S, links=page_links()))
+                                        recent_s=RECENT_EVERY_S, links=links, tides=tides))
     response.headers["Cache-Control"] = "public, max-age=%d" % PAGE_MAX_AGE_S
     return response
 

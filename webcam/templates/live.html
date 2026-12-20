@@ -49,8 +49,15 @@
         .clips figcaption { text-align: center; font-size: 0.85em; margin-top: 4px; }
         /* Kites out: most kites out at once per 10 minutes, yesterday and
            today, first light to dusk. */
-        #days { max-width: 720px; margin: 0 auto; padding: 0 16px; }
-        #days h2 { font-size: 1em; font-weight: 600; color: #ddd; text-align: center; margin: 18px 0 8px; }
+        .conditions { display: grid; grid-template-columns: minmax(0, 720px) minmax(0, 360px);
+                      gap: 24px; max-width: 1104px; margin: 0 auto; padding: 0 16px; }
+        .conditions h2 { font-size: 1em; font-weight: 600; color: #ddd; text-align: center; margin: 18px 0 8px; }
+        #days:only-child { grid-column: 1 / -1; width: 100%; max-width: 720px; justify-self: center; }
+        #days[hidden] + #tides { grid-column: 1 / -1; }
+        #tides iframe { display: block; width: 100%; max-width: 360px; height: 227px; margin: 0 auto; border: 0; }
+        @media (max-width: 900px) {
+            .conditions { grid-template-columns: minmax(0, 720px); justify-content: center; gap: 0; }
+        }
         .strip { position: relative; }
         .strip svg { display: block; width: 100%; overflow: visible; touch-action: pan-y; }
         .strip svg:focus { outline: none; }
@@ -127,16 +134,29 @@
                 <td class="n"><span id="beers"></span><span class="sub" id="beerssub"></span> 🍺</td></tr>
         </table>
     </details>
-    <section id="days" hidden>
-        <h2>Kites out</h2>
-        <p class="key" id="key" hidden><i class="k"></i>most kites detected at once<i class="w"></i>wind, knots<span id="keyf"><i class="f"></i>forecast</span></p>
-        <div class="strip">
-            <svg id="strip" role="img" tabindex="0"></svg>
-            <div class="tip" id="tip" aria-live="polite" hidden></div>
-        </div>
-        <p id="where" hidden></p>
-        <p class="credit" id="credit" hidden>Wind: Bureau of Meteorology<span id="creditf"> · forecast: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a></span></p>
-    </section>
+    <div class="conditions">
+        <section id="days" hidden>
+            <h2>Kites out</h2>
+            <p class="key" id="key" hidden><i class="k"></i>most kites detected at once<i class="w"></i>wind, knots<span id="keyf"><i class="f"></i>forecast</span></p>
+            <div class="strip">
+                <svg id="strip" role="img" tabindex="0"></svg>
+                <div class="tip" id="tip" aria-live="polite" hidden></div>
+            </div>
+            <p id="where" hidden></p>
+            <p class="credit" id="credit" hidden>Wind: Bureau of Meteorology<span id="creditf"> · forecast: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a></span></p>
+        </section>
+        {% if tides %}
+        <section id="tides" aria-labelledby="tides-title">
+            <h2 id="tides-title">{{ tides.label }}</h2>
+            <iframe src="{{ tides.embed_url }}"
+                    title="{{ tides.label }} predictions" loading="lazy"
+                    referrerpolicy="no-referrer"></iframe>
+            <p class="credit"><a href="{{ tides.details_url }}"
+                                  target="_blank" rel="noopener">Seabreeze tide times</a> ·
+                <a href="{{ tides.bom_url }}" target="_blank" rel="noopener">BOM tide tables</a></p>
+        </section>
+        {% endif %}
+    </div>
     <section id="kites" hidden>
         <h2>Recent kiters</h2>
         <p id="lastkite"></p>
